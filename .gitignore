@@ -1,0 +1,11 @@
+# local backups and editor/OS files
+*.bak
+*.orig
+*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+# state gsd-hyb writes inside projects, never part of the skill
+.gsd-hyb/

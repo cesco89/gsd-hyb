@@ -1,0 +1,443 @@
+<p align="center">
+  <img src="assets/banner.svg" alt="gsd-hyb" width="480">
+</p>
+
+# gsd-hyb — hybrid model orchestration for GSD in Antigravity
+
+`gsd-hyb` is a global Antigravity skill (`/gsd-hyb`). It installs
+[GSD — Get Shit Done for Antigravity](https://github.com/toonight/get-shit-done-for-antigravity)
+in a project and makes each GSD role run on a model you choose:
+
+- **Gemini roles** run as Antigravity native subagents (`invoke_subagent`), on your Google AI plan.
+- **Claude roles** run through the Claude Code CLI (`claude -p`), on your Claude plan or API key.
+  They never use Antigravity's own Claude quota.
+
+The default (**preset C**) is tuned to save tokens. Claude Opus does the rare, reasoning-heavy work:
+research, planning and blocking bugs. Gemini flash does the frequent work: execution, verification
+and debugging. A cheap Gemini model in the chat only coordinates.
+
+All file changes are made by two bundled scripts with the same behaviour, `gsd-hyb.ps1` and
+`gsd-hyb.sh`. They validate the configuration, back up every file before writing, verify the
+result and roll back on failure.
+
+---
+
+## Contents
+
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Roles and presets](#roles-and-presets)
+- [What the setup asks](#what-the-setup-asks)
+- [Day-to-day use](#day-to-day-use)
+- [Subcommands](#subcommands)
+- [How it works](#how-it-works)
+- [Billing and API keys](#billing-and-api-keys)
+- [Subagent worktrees: sync and cleanup](#subagent-worktrees-sync-and-cleanup)
+- [Automatic commits](#automatic-commits)
+- [Backups and undo](#backups-and-undo)
+- [Files it touches](#files-it-touches)
+- [Script reference](#script-reference)
+- [Troubleshooting](#troubleshooting)
+- [Known limitations](#known-limitations)
+- [Repository layout](#repository-layout)
+- [License](#license)
+
+---
+
+## Requirements
+
+| Need | Why | Notes |
+|------|-----|-------|
+| Antigravity IDE with subagents | Gemini roles run as native subagents | The skill is used inside the IDE, never headless (`agy -p` is not used) |
+| `git` | GSD install, per-task commits, worktree cleanup | The project should be a git repository |
+| Claude Code CLI (`claude`), logged in | Claude roles | Run `claude` once in a terminal to log in. Not needed if every role is on Gemini |
+| Windows PowerShell 5.1+ **or** bash 3.2+ | The scripts | Windows uses `gsd-hyb.ps1`; macOS/Linux use `gsd-hyb.sh` |
+| `python3`, `python` or `node` | bash only: reads Claude's JSON output | PowerShell needs nothing extra |
+| `agy` CLI (optional) | Reads your Antigravity quota during setup | Without it the skill asks for your Google plan |
+
+Tested with GSD **1.6.0** on Windows 10 (PowerShell 5.1 and Git Bash). The two scripts produce
+byte-identical files.
+
+---
+
+## Installation
+
+Clone this repository into Antigravity's global skills directory, as `gsd-hyb`:
+
+**Windows (PowerShell)**
+```powershell
+git clone https://github.com/cesco89/gsd-hyb.git "$env:USERPROFILE\.gemini\config\skills\gsd-hyb"
+```
+
+**macOS / Linux**
+```bash
+git clone https://github.com/cesco89/gsd-hyb.git "$HOME/.gemini/config/skills/gsd-hyb"
+```
+
+If a `gsd-hyb` folder already exists there, rename it first (for example to `gsd-hyb.old`).
+
+Restart Antigravity (or open a new chat) and `/gsd-hyb` is available in every workspace.
+
+**Updating the skill:** run `git pull` in that folder, then run `/gsd-hyb` in each project and
+choose *re-apply*. `apply` also refreshes the project's copy of the runtime in `.agents/gsd-hyb/`.
+
+---
+
+## Quick start
+
+1. Open your project in Antigravity and select **Gemini 4 Hydrogen (Low)** as the chat model.
+2. Type `/gsd-hyb`.
+3. Answer the questions; the defaults are the recommended values.
+4. Open a **new chat**, so the always-on rule is loaded from the first message.
+5. Use GSD as usual: `/plan 1`, `/execute 1`, `/debug <symptom>`, …
+
+Each time a subagent starts, the chat shows one line with the model it uses, followed immediately
+by the launch:
+
+```
+▶ planner → Claude Opus 5.5 (Medium) · claude -p
+▶ gsd-executor → Gemini 4 Hydrogen (High) [flash]
+```
+
+---
+
+## Roles and presets
+
+| Role | GSD agent | What it does |
+|------|-----------|--------------|
+| Research | `gsd-researcher` | Phase research (`/plan`, `/research-phase`) and codebase mapping (`/map`) |
+| Planning | `gsd-planner` | Writes the `PLAN.md` files of a phase |
+| Execution | `gsd-executor` | Executes one plan, one commit per task, writes `SUMMARY.md` |
+| Verification | `gsd-verifier` | Checks the phase must-haves against the code, writes `VERIFICATION.md` |
+| Debugging | `gsd-debugger` | `/debug`: hypothesis-driven fixes, 3-strike rule |
+| Escalation | `gsd-hyb-escalation` (Gemini) or `claude -p` | Blocking problems: the 3-strike rule is hit, a must-have fails again after gap closure, or an architectural issue is reported |
+
+### Presets
+
+| Role | **C (default)** | B | A |
+|------|-----------------|---|---|
+| Research | Claude Opus 5.5 · medium | Claude Opus 5.5 · medium | Claude Opus 5.5 · medium |
+| Planning | Claude Opus 5.5 · medium | Claude Opus 5.5 · medium | Claude Opus 5.5 · medium |
+| Execution | Gemini `flash` | Gemini `flash` | Gemini `inherit` |
+| Verification | Gemini `flash` | Gemini `inherit` | Gemini `flash` |
+| Debugging | Gemini `flash` | Gemini `inherit` | Gemini `flash` |
+| Escalation | Claude Opus 5.5 · medium | Claude Opus 5.5 · medium | Claude Opus 5.5 · medium |
+| Recommended chat | Gemini 4 Hydrogen (Low) | Gemini 4 Neon (Medium) | Gemini 4 Hydrogen (Low) |
+
+**Why C is the default.** A benchmark compared B and C on execution, verification
+and debugging tasks with hidden acceptance tests and planted defects. Quality was the same, and
+C used 25–45% less Gemini quota. A full plan → execute → verify cycle of a small phase used about
+0.2–0.4% of the weekly Gemini quota, plus about 0.35 USD at list price for one Opus planning call
+on the Claude subscription.
+
+### Gemini model aliases
+
+The `model:` field of Antigravity agent files accepts **only** `flash`, `pro` and `inherit`. A full
+model id makes the agent silently unavailable. Measured in Antigravity (not documented by Google):
+
+| Alias | Runs as |
+|-------|---------|
+| `flash` | Gemini 4 Hydrogen (High) |
+| `pro` | Gemini 4 Hydrogen (XHigh), which costs more |
+| `inherit` | Exactly the chat model, including its thinking level |
+
+You cannot set a separate thinking level for Gemini subagents: the alias sets it. For a specific
+model and level, use `inherit` and select that model in the chat. The measured labels are kept
+in the config (`gemini.alias.*`) and shown in announcements.
+
+### Claude models
+
+Any Claude model id your plan allows works (`claude-opus-5-5`, `claude-sonnet-5-5`,
+`claude-haiku-5-5`, …), with effort `low | medium | high | xhigh | max`. Every `claude-run` prints
+the models that actually answered and warns if the configured one is not among them.
+
+---
+
+## What the setup asks
+
+`/gsd-hyb` with no argument runs a guided setup. It asks one question per message, in your
+language:
+
+1. **Detect** (no cost): checks GSD presence and version (also upstream), git, Claude CLI login
+   and plan, Antigravity quotas, and API keys (whether they are set, never their values).
+2. **Install GSD** if it is missing. It clones the newest upstream into the project:
+   - `fresh` for an empty project;
+   - `missing` to add only the missing files;
+   - `overwrite` to replace GSD files. Overwritten files are saved to
+     `.gsd-hyb/install-backup-<time>/`, and `.gsd/` (your project state) is never overwritten.
+3. **Existing config:** re-apply it (for example after GSD `/update`), change some roles, or start over.
+4. **Proposal:** preset C, or B, A, or role-by-role customization.
+5. **Role wizard:** for each role, the engine and model, then the effort for Claude roles.
+6. **Code-writing Claude roles** (executor, debugger, escalation): an explicit warning, then the
+   permission mode. `auto` is recommended; `bypassPermissions` is only for disposable environments;
+   `acceptEdits` cannot run commands. Read-only roles (research, planning) use `acceptEdits`.
+7. **Billing** for each provider (see [Billing and API keys](#billing-and-api-keys)).
+8. **Summary**, then your confirmation. Nothing is written before you confirm.
+9. **Apply** and a final report: the routing table, the chat model to select, and how to undo.
+
+---
+
+## Day-to-day use
+
+| You type | What happens |
+|----------|--------------|
+| `/plan N` | Research runs only if GSD's discovery level requires it (level 0 skips it). The planner runs on Claude, and the plans are **committed automatically**. |
+| `/execute N` | One executor subagent per plan, waves without pauses, then the verifier runs automatically. A failure that repeats goes to escalation. At phase close, `cleanup` runs. |
+| `/verify N` | Re-checks a phase. `/execute` already verifies, so this is only for later re-checks. |
+| `/debug <symptom>` | Always delegated to the debugger. Without a symptom, the chat asks for one first. After 3 failed attempts it goes to escalation. |
+| `/map` | Codebase mapping, routed to the research role. |
+
+Tips:
+- Start a **new chat per phase**: it keeps the coordinator's context small and cheap.
+- Avoid expensive chat models (Carbon cost 5–7x more in the benchmark). The chat model only
+  coordinates; it never replaces the subagents' models.
+- If an announcement appears without a launch (a cheap chat model occasionally ends its turn too
+  early), send any message, for example "go". The rule tells the chat to launch it immediately.
+
+---
+
+## Subcommands
+
+| Command | What it does |
+|---------|--------------|
+| `/gsd-hyb` | Guided setup (see above). |
+| `/gsd-hyb status` | Routing table, billing, recommended chat model. |
+| `/gsd-hyb verify` | Checks that every patch is in place; offers `apply` if not (for example after GSD `/update`). |
+| `/gsd-hyb sync` | Brings `.gsd/` artifacts that subagents wrote in their worktrees into the project. |
+| `/gsd-hyb cleanup` | Dry run first, then removes the subagent worktrees that hold nothing new, and commits leftover GSD phase files. |
+| `/gsd-hyb restore` | Undoes the last apply; `restore --all` goes back to the original GSD files. |
+
+---
+
+## How it works
+
+### Patches, not forks
+
+`runtime/patches.txt` is a manifest of small, marked blocks inserted into GSD's own files
+(`<!-- gsd-hyb:begin id -->` … `<!-- gsd-hyb:end id -->`). Re-applying replaces each block in
+place, so blocks are never duplicated. A block changes only **who** runs a step. The step's own
+conditions still apply: flags such as `--skip-research` or `--gaps`, existing files, discovery
+levels and banners.
+
+| Where | Patch |
+|-------|-------|
+| `.agent/workflows/{plan,research-phase,map,execute,verify,debug}.md` | Notice under the frontmatter, plus a routing block before each delegation step |
+| `.agents/agents/gsd-*.md` | `model:` set to the chosen alias; a guard block in agents routed to Claude, so they refuse to run as native subagents |
+| `.agents/rules/gsd-hybrid.md` | Always-on rule: routing table, launch protocol, mandatory delegation, waves, escalation criteria, cleanup |
+| `.agents/agents/gsd-hyb-escalation.md` | Gemini escalation agent (only when escalation runs on Gemini) |
+| `PROJECT_RULES.md`, `.gemini/GEMINI.md` | A short section and a pointer to the rule |
+| `.gitignore` | `.gsd-hyb/` (backups, logs) |
+
+### Launch protocol
+
+The announcement line and the launch go in **one message**: the line is the caption of the tool
+call. Delegated roles are never done inline by the chat, and that includes `/debug`.
+
+### `claude-run`: Claude roles through `claude -p`
+
+The workflows call `claude-run --role <role> --phase N …`. The script builds the prompt itself
+from `prompts/_common.md` and `prompts/<role>.md`. The Claude agent follows the same GSD agent
+file and Return Contract as the native subagent would.
+
+- **Strict arguments.** Unknown options, missing `--phase`/`--plan`, a non-existent plan file or a
+  phase that is not in `ROADMAP.md` stop the call **before any token is spent**. The script prints
+  `status: error` with a `usage:` line, so the chat can correct the call.
+- **Headers.** Every call prints the role, model, effort, permission and billing; then duration,
+  cost (list price), the models actually used and any model mismatch; then `----` and the agent's
+  reply, which ends with its Return Contract.
+- **Log.** Each call is appended to `.gsd-hyb/claude-runs.log`.
+- **Commits.** See [Automatic commits](#automatic-commits).
+
+### Why some steps live in code
+
+In tests, a cheap chat model followed the delegation blocks reliably but sometimes skipped what
+came *after* a subagent returned (GSD's commit steps), or improvised command arguments. Anything
+that must not be skipped is therefore done by the scripts, not left to the chat: argument checks,
+GSD's commit steps, and the artifact sync.
+
+---
+
+## Billing and API keys
+
+| Provider | Options | Where the key lives |
+|----------|---------|---------------------|
+| Claude (`claude.billing`) | `subscription` (default): the Claude plan login; any `ANTHROPIC_API_KEY` in the environment is removed for these calls, so nothing is billed by accident<br>`api`: pay-as-you-go<br>`subscription-then-api`: when a call hits the plan's usage limit, it is retried once with the API key | User environment variable **`GSD_HYB_ANTHROPIC_API_KEY`**. Optional per-call cap: `claude.max_budget_usd` |
+| Gemini (`gemini.billing`) | `subscription` (default), `subscription-then-credits` (AI credits once the plan quota runs out), `api` | Antigravity app → Settings → Models → API Keys. Recorded in the config for the report; Antigravity itself does the billing |
+
+**Security.** The skill never asks for a key in chat and never prints or stores a key value. It
+only checks whether a key is set. To add the Claude key:
+
+1. Create a key at console.anthropic.com → API Keys.
+2. Windows: Start → "Edit environment variables for your account" → New →
+   `GSD_HYB_ANTHROPIC_API_KEY`. macOS/Linux: add `export GSD_HYB_ANTHROPIC_API_KEY=…` to
+   `~/.zshrc` or `~/.bashrc` with an editor.
+3. Restart Antigravity, then run `/gsd-hyb status`.
+
+If a key is ever pasted into a chat, revoke it and create a new one.
+
+Note: Google documents API keys and credits for Antigravity conversations, but not explicitly for
+native subagents. Check your quota or billing page after the first runs.
+
+---
+
+## Subagent worktrees: sync and cleanup
+
+Antigravity creates a git worktree for **every** subagent, even in `share` mode, under
+`~/.gemini/antigravity/worktrees/<conversation>/subagent-…`. It copies the project's uncommitted
+and ignored files into it and never removes it. A subagent sometimes writes its report only there.
+
+**`sync`** brings `.gsd/` artifacts into the project:
+- a file missing in the project is copied;
+- a file the subagent rewrote is copied if it is newer than the project's copy, and the old copy is
+  saved to `.gsd-hyb/sync-backup/<time>/`;
+- if the project's copy is newer, it is reported as a conflict and nothing changes.
+
+**`cleanup`** runs `sync`, then removes a worktree only when **nothing would be lost**:
+- its commits are already in the current branch;
+- every file the subagent changed exists identically in the project. These do not count as
+  changes:
+  - the copies Antigravity made when the worktree was created, if the project has a newer version;
+  - files identical to the version committed in the project.
+
+Any other worktree is kept, and the reason is printed (for example
+`has changes not present in the project: src/app.py`). `cleanup --dry-run` shows what would
+happen. Only folders inside the Antigravity worktrees directory are ever removed.
+
+---
+
+## Automatic commits
+
+GSD's workflows include commit steps. A cheap chat model sometimes skipped them, so the scripts now
+make them with GSD's own messages. Each commit includes **only** the listed paths (`git commit
+--only`): anything else you have staged stays staged. Paths ignored by git are skipped.
+
+| When | Commit |
+|------|--------|
+| After a successful `claude-run` for research | `docs(phase-N): research complete` |
+| After a successful `claude-run` for planning | `docs(phase-N): create execution plans` (also `.gsd/STATE.md` when it is not ignored) |
+| After a successful `claude-run` for verification | `docs(phase-N): verification report` |
+| After a successful `claude-run` for execution (executor on Claude) | `docs(phase-N): plan summary` |
+| `cleanup` at phase close | `docs(phase-N): plans, summaries and reports`, one commit per phase with uncommitted `.gsd/phases/N/` files |
+
+Code commits stay the executor's job: one `feat(phase-N): …` commit per task, as GSD requires.
+Calls that end with `blocked`, `needs_input`, `checkpoint` or `error` commit nothing.
+
+---
+
+## Backups and undo
+
+- Every `apply` first saves the files it will change to `.gsd-hyb/backups/<time>/`. An apply that
+  changes nothing creates no backup.
+- If verification or GSD's validators fail after writing, the backup is restored automatically.
+- `restore` undoes the last apply (the backup is renamed `*.restored`); `restore --all` goes back
+  to the files from before the first apply. The config in `.agents/gsd-hyb/` is kept.
+- `install --mode overwrite` saves the files it replaces to `.gsd-hyb/install-backup-<time>/` and
+  retires older apply backups, so `restore` cannot bring back files from the old GSD version.
+
+---
+
+## Files it touches
+
+| Path | Content | Commit it? |
+|------|---------|------------|
+| `.agents/gsd-hyb/` | Project copy of the runtime plus `config` | Yes: shares the setup with the team |
+| `.agents/rules/gsd-hybrid.md` | Always-on rule (generated) | Yes |
+| GSD workflows and agents (patched) | See [How it works](#how-it-works) | Yes |
+| `.gsd-hyb/` | Backups, sync backups, `claude-runs.log` | No (ignored) |
+
+The config is a plain `key=value` file. Change it with `/gsd-hyb`, or with `set` followed by
+`apply`. Every value is validated; for example, full Gemini model ids are rejected, and an invalid
+`set` changes nothing.
+
+**After GSD `/update`:** `/update` overwrites GSD's files and drops the patches. Run `/gsd-hyb` and
+choose *re-apply*, or run `verify` and then `apply`.
+
+---
+
+## Script reference
+
+Run from the project root:
+
+- Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/gsd-hyb/gsd-hyb.ps1 <command>`
+- macOS/Linux: `bash .agents/gsd-hyb/gsd-hyb.sh <command>`
+
+Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/skills/gsd-hyb/runtime/`).
+
+| Command | Purpose |
+|---------|---------|
+| `detect [--remote]` | Environment, plans, quotas, key presence, GSD state (`--remote` adds the upstream GSD version) |
+| `install [--mode fresh\|missing\|overwrite]` | Clone the newest GSD from GitHub into the project |
+| `init-config --preset A\|B\|C [--force]` | Write `.agents/gsd-hyb/config` from a preset |
+| `set key=value …` | Change config values (validated; nothing changes on error) |
+| `apply` | Back up, patch, verify, run GSD validators, auto-restore on failure |
+| `verify` | Check that every patch is in place |
+| `status` | Routing table |
+| `restore [--all \| --id <backup>]` | Undo an apply |
+| `sync` | Bring `.gsd/` artifacts back from subagent worktrees |
+| `cleanup [--dry-run]` | Sync, remove worktrees that hold nothing new, commit leftover phase artifacts |
+| `claude-run --role <role> [--phase N] [--plan P] [--mode research\|map\|standard\|gaps] [--debug-state F]` | Run a Claude role (called by the workflows) |
+
+Main config keys: `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
+`chat.recommended`, `gemini.alias.{flash,pro,inherit}`, `claude.billing`,
+`claude.max_budget_usd`, `gemini.billing`, `claude.permission.readonly`,
+`claude.permission.code`. Roles: `researcher planner executor verifier debugger escalation`.
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---------|---------------|
+| `status: error` … `usage: claude-run …` | The chat built a wrong command. It normally fixes it on its own; otherwise run the command shown in the workflow block. |
+| `phase N is not in .gsd/ROADMAP.md` | Wrong phase number, or the roadmap lacks that phase. Nothing ran; fix the roadmap or the number. |
+| Announcement line, but no subagent started | The chat ended its turn early. Send any message; the rule makes it launch immediately. |
+| `role X is not routed to claude` | The workflow and the config disagree: run `/gsd-hyb verify`, then `apply`. |
+| `verify` reports missing patches | GSD `/update` overwrote the files: run `apply`. |
+| `WARNING: configured model … does not appear in the models used` | Your Claude plan did not serve that model. Pick a model your plan allows. |
+| A worktree is kept by `cleanup` | Read the reason. Unmerged commits or real changes are kept on purpose: merge or copy what you need, then run `cleanup` again. |
+| A subagent's `VERIFICATION.md` or `SUMMARY.md` is missing | Run `/gsd-hyb sync`. |
+| Claude call fails with a usage-limit error | Plan limit reached. Wait, or use `subscription-then-api` with `GSD_HYB_ANTHROPIC_API_KEY` set. |
+
+---
+
+## Known limitations
+
+- Gemini subagents cannot get a separate thinking level: the alias sets it, and the alias → model
+  mapping was measured, not documented. If Antigravity changes it, update `gemini.alias.*`.
+- A cheap chat model (Hydrogen Low) occasionally announces a subagent without launching it. Rules
+  and blocks make this rare, and any follow-up message recovers. A Medium chat model is more
+  reliable but costs more.
+- If the executor runs on Claude, plans run one at a time even within a wave: `claude -p` cannot
+  use Antigravity's isolated worktrees. GSD itself describes this sequential mode as its fallback.
+- The escalation role is an addition to GSD, which on its own would hand a blocked problem back to
+  you. GSD's 3-strike rule still decides when escalation happens.
+- The worktree cleanup assumes Antigravity's copies are written at worktree creation (measured:
+  within ~0.2 s). When unsure, it keeps the worktree.
+- Gemini API-key billing for native subagents is not documented by Google.
+
+---
+
+## Repository layout
+
+```
+gsd-hyb/
+├── SKILL.md              # the skill read by Antigravity (setup flow and rules), English only
+├── README.md             # this file
+├── LICENSE               # MIT
+├── assets/banner.svg     # README header image
+└── runtime/
+    ├── gsd-hyb.ps1       # Windows PowerShell 5.1+ / 7 (pure ASCII)
+    ├── gsd-hyb.sh        # bash 3.2+ (macOS, Linux, Git Bash); same behaviour, same output
+    ├── patches.txt       # manifest: which block goes where
+    ├── blocks/           # templates inserted into GSD files ({{PLACEHOLDERS}} filled from the config)
+    ├── prompts/          # prompts for claude -p roles (_common.md + one per role)
+    └── presets/          # A.conf, B.conf, C.conf (default)
+```
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 cesco89. GSD itself is a separate project with its own license:
+see [get-shit-done-for-antigravity](https://github.com/toonight/get-shit-done-for-antigravity).

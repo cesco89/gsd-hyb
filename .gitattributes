@@ -1,0 +1,5 @@
+# Keep LF everywhere: bash needs it, and both scripts must stay byte-identical in output.
+* text=auto eol=lf
+*.ps1 text eol=lf
+*.sh  text eol=lf
+*.svg text eol=lf
