@@ -33,7 +33,7 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a meas
 | SPEC not written yet | `project.profile=auto`; the profile is proposed inside `/new-project` after SPEC.md and before the roadmap. Roles stop before spending tokens while it is still `auto` |
 | User-facing knob | One **quality level** (`economy` / `balanced` / `quality`) instead of more questions; role-by-role customization stays as the advanced path |
 | Model per profile (`executor@writing.*`) | Deferred to phase 7, only if the bench shows a gain. Routing then decided by a script (`route --plan`), not by the chat |
-| Image generation | Only after the Antigravity spike confirms subagents can use it (phase 1) |
+| Image generation | Confirmed by the spike (phase 1): a dedicated `gsd-hyb-artist` subagent with `generate_image` in its `tools:` list |
 
 ---
 
@@ -53,7 +53,7 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a meas
 **Exit:** parity test green on v1.0 behaviour plus the new command. Done 2026-12-13: 28/28 on
 GSD 1.6.0; `detect --remote` gives the same `gsd.upstream_anchors: ok (31 checks)` in both scripts.
 
-## Phase 1 — Antigravity spike (run by the user in the IDE)
+## Phase 1 — Antigravity spike (run by the user in the IDE) — done, S7 open
 
 | Id | Question | Decides |
 |----|----------|---------|
@@ -67,6 +67,18 @@ GSD 1.6.0; `detect --remote` gives the same `gsd.upstream_anchors: ok (31 checks
 Deliverable from us: a minimal agent file, a scratch project and a step-by-step checklist.
 
 **Exit:** go / adapt decision for phases 5 and 6.
+
+### Results (2026-12-13, Hydrogen Low chat, `flash` subagents; harness in `../spike-harness/`)
+
+| Id | Result | Consequence |
+|----|--------|-------------|
+| S1 | `generate_image` works in a native subagent **only if listed in `tools:`**. A `tools:` list without it removes it (the agent reports no image tool). No `tools:` field gives `generate_image` but **no file or shell tools**. The Hydrogen Low main chat said it had no `generate_image` tool. GSD tool names (`view_file`, `write_to_file`, ...) map to `read_file`, `write_file`, `edit_file`. | `gsd-hyb-artist` is feasible as a subagent with an explicit `tools:` list (GSD tools + `generate_image`). Other GSD agents cannot generate images: the separation is enforced by Antigravity, not by prompts. |
+| S2 | Parameters: `Prompt`, `ImagePaths` (reference images), `ImageName`, `AspectRatio`. One run with a reference kept shape, colours and details of the character. | Reference-based consistency (art bible + approved references) is the right design. More samples needed for a consistency rate. |
+| S3 | The tool always writes a **1024x1024 JPEG** to `~/.gemini/antigravity/brain/<conversation>/<name>_<timestamp>.jpg`. No path or pixel size can be chosen, only the aspect ratio. The agent moved and resized the image with a shell command it wrote itself. | The deterministic post-processing step (copy, resize, format) is needed. On Windows, PowerShell's System.Drawing is enough; bash needs Python+Pillow or ImageMagick. |
+| S4 | No separate image bucket: images use the normal Gemini quota. One image subagent: about 0.6% of the 5 h bucket. The weekly readings were noisy (they lag by one step). Images cost about as much as a short subagent. | Affordable. Measure precisely with `report` in phase 6. |
+| S5 | **3/3 correct**: the agent read the plan, found `profile: writing`, ignored the config default (`code`) and followed the right section. It also read the config needlessly. | **Dynamic profiles confirmed** for Gemini roles. The block should read the config only when the plan has no `profile:`. |
+| S6 | A subagent can read **everything**: files ignored by git, files outside the project, files in the home folder. `read_file` needs absolute paths. There were no permission prompts. | Acceptance criteria **cannot be hidden by location**. Phase 5 changes: see below. |
+| S7 (new) | **No worktree was created** for any of the 8 subagents: they worked in the main workspace. On 2026-12-12 every subagent got its own worktree. | To check in a real GSD `/execute` with parallel executors. Executors running at the same time in one tree can collide on `git commit` (`index.lock`), and `sync`/`cleanup` may no longer be needed. |
 
 ## Phase 2 — Bench extension
 
@@ -132,13 +144,17 @@ bench `t1` re-run with no regression.
 
 **Exit:** on `t4`, `precheck` catches every planted graph defect.
 
-## Phase 5 — New roles ([?] S5, S6)
+## Phase 5 — New roles (S5 ok; acceptance redesigned after S6)
 
 - [ ] `plan-checker`: independent agent on a cheap model, after the planner in `/plan`; one
       planner retry at most on rejection.
-- [ ] `acceptance`: hidden tests and rubrics written after the plan-checker, stored where S6 says
-      the executor cannot read them; the executor block forbids reading them and `lint-artifacts`
-      checks it. If no truly hidden place exists, the README says it is hidden by instruction only.
+- [ ] `acceptance`: S6 showed that no location is hidden from a subagent. Criteria are therefore
+      written **after execution**: the executor cannot read what does not exist yet. The agent
+      works from SPEC, ROADMAP and PLAN only, and its prompt forbids reading the source code.
+      `precheck` runs the criteria and the verifier uses them.
+      Order in `/execute`: waves → acceptance → precheck → verifier.
+      Extra check from the transcripts (they are local): the acceptance agent must not have read
+      source files. A violation is reported by `lint-artifacts`.
 - [ ] `reviewer` (optional): quality pass with a model of a **different family** from the
       executor's; on by default only for writing and design.
 - [ ] For each role: generated agent file (conditional, like `gsd-hyb-escalation.md`),
@@ -156,9 +172,10 @@ Quality levels (to be confirmed by the bench):
 
 **Exit:** bench C vs C + checker + acceptance on `t1` and `t4`; defaults only on a measured gain.
 
-## Phase 6 — Artist and images ([?] S1–S3)
+## Phase 6 — Artist and images (S1–S3 positive: go)
 
-- [ ] `gsd-hyb-artist` agent: Gemini only, has the image tool; `set` rejects impossible routings.
+- [ ] `gsd-hyb-artist` agent: Gemini only. Its `tools:` list holds the GSD tools plus
+      `generate_image` (without the list it gets no file tools). `set` rejects impossible routings.
 - [ ] Contracts `ART_BIBLE.md` and `ASSETS.md`; one `checkpoint: human` to approve the reference
       assets (character sheets, key style frames); every later asset uses them as references.
 - [ ] Post-processing script (crop, resize, format, palette) in Python with Pillow, or ImageMagick.
