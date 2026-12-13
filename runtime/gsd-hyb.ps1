@@ -7,6 +7,7 @@ Run from the project root:
   gsd-hyb.ps1 lint-artifacts --phase <N>     check the profile of a phase's plans and reports
   gsd-hyb.ps1 precheck --phase <N> [--timeout S]  run the plans' verify commands and profile checks
   gsd-hyb.ps1 plan-check --phase <N>             check a phase's plans before /execute (no tokens)
+  gsd-hyb.ps1 asset --from <img> --to <path> [--size WxH] [--fit cover|contain]   place a generated image
   gsd-hyb.ps1 report [--phase <N>]           cost, quota, verification per phase, and advice
   gsd-hyb.ps1 handoff                        write .gsd/HANDOFF.md for the next chat
   gsd-hyb.ps1 mark --phase <N> [--event <name>]  record a Gemini quota snapshot
@@ -208,6 +209,10 @@ function Get-ProfilePrompt($conf, [string]$role, $list) {
     if ($role -eq "planner") {
         $t += "`nAllowed profiles: $(Join-Commas (Get-ProfAllowed $conf)). Default for a plan without ``profile:``: $(Get-ProfDefault $conf). Give every plan exactly one`n" +
               "``profile:`` in its frontmatter; split work that needs two profiles into two plans.`n"
+        if ((Get-ProfAllowed $conf) -ccontains "design") {
+            if ((Get-C $conf "artist") -ceq "on") { $t += "Image agent: on. A plan that produces raster images gets ``agent: artist`` in its frontmatter.`n" }
+            else { $t += "Image agent: off. Raster images are ``checkpoint:human-verify`` tasks for the user; never use ``agent: artist``.`n" }
+        }
     }
     foreach ($p in $list) { $t += "`n### Profile ``$p``, section ``$role```n`n$(Get-ProfileSection $p $role)`n" }
     return $t
@@ -269,6 +274,9 @@ function Test-Conf($conf) {
     if ($x -ne "" -and ($Levels + @("custom")) -cnotcontains $x) { $err += "quality.level must be economy|balanced|quality|custom (got '$x')" }
     $x = Get-C $conf "plan_check"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "plan_check must be on|off (got '$x')" }
     $x = Get-C $conf "acceptance"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "acceptance must be on|off (got '$x')" }
+    $x = Get-C $conf "artist"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "artist must be on|off (got '$x')" }
+    if ($x -ceq "on") { $m = Get-C $conf "artist.model"; if (@("flash", "pro", "inherit") -cnotcontains $m) { $err += "artist.model must be flash, pro or inherit (got '$m')" } }
+    $x = Get-C $conf "artist.engine"; if ($x -ne "" -and $x -cne "gemini") { $err += "artist runs only on Gemini: generate_image exists only in native subagents" }
     $x = Get-C $conf "reviewer"
     if ($x -ne "" -and $x -cne "off" -and $x -cne "all") {
         foreach ($m in ($x -split ',')) { if ($m -cnotmatch $ProfileRx) { $err += "reviewer must be off, all or a list of profiles (got '$x')" } }
@@ -330,6 +338,10 @@ function Get-Table($conf) {
         } else {
             $rows += "| $($Titles[$r]) | native subagent ``$($Agents[$r])`` | $lab | ``invoke_subagent`` |"
         }
+    }
+    if ((Get-C $conf "artist") -ceq "on") {
+        $am = Get-C $conf "artist.model"; $a = Get-C $conf "gemini.alias.$am"; if ($a -eq "") { $a = "Gemini" }
+        $rows += "| Images | native subagent ``gsd-hyb-artist`` | $a [$am] | ``invoke_subagent`` |"
     }
     return ($rows -join "`n")
 }
@@ -778,7 +790,7 @@ function Copy-Runtime {
     $dst = [IO.Path]::GetFullPath($HybDir).TrimEnd('\', '/')
     $src = [IO.Path]::GetFullPath($RuntimeDir).TrimEnd('\', '/')
     if ($dst -ieq $src) { return }
-    foreach ($item in @("gsd-hyb.ps1", "gsd-hyb.sh", "patches.txt", "blocks", "prompts", "presets")) {
+    foreach ($item in @("gsd-hyb.ps1", "gsd-hyb.sh", "patches.txt", "blocks", "prompts", "presets", "levels", "tools")) {
         $s = Join-Path $src $item
         if (-not (Test-Path $s)) { continue }
         if (Test-Path $s -PathType Container) {
@@ -1721,10 +1733,23 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
     }
     $banned = Join-Path $Root ".gsd/checks/banned.txt"
     foreach ($chk in $checks) {
-        if (@("words", "headings", "links", "banned") -cnotcontains $chk) { $st.s++; [void]$body.Append("### ${chk}: SKIP (unknown check; built-in: words, headings, links, banned)$nl$nl"); continue }
+        if (@("words", "headings", "links", "banned", "assets") -cnotcontains $chk) { $st.s++; [void]$body.Append("### ${chk}: SKIP (unknown check; built-in: words, headings, links, banned, assets)$nl$nl"); continue }
         if ($chk -ceq "banned" -and -not (Test-Path -LiteralPath $banned -PathType Leaf)) { $st.s++; [void]$body.Append("### banned: SKIP (no .gsd/checks/banned.txt: one term per line)$nl$nl"); continue }
         $probs = @(); $cnt = 0
-        foreach ($rel in $rels) {
+        $relsNow = $rels
+        if ($chk -ceq "assets") {
+            # every asset row of ASSETS.md: file present, size and format as listed (tools/asset.py)
+            $py = Get-CheckPython
+            if (-not (Test-Path -LiteralPath (Join-Path $Root "ASSETS.md") -PathType Leaf)) { $st.s++; [void]$body.Append("### assets: SKIP (no ASSETS.md at the project root)$nl$nl"); continue }
+            if ($py -eq "") { $st.s++; [void]$body.Append("### assets: SKIP (no python)$nl$nl"); continue }
+            $al = @(Invoke-AssetTool $py @("check", "ASSETS.md", "."))
+            $probs = @($al | Where-Object { $_ -ne "" -and -not $_.StartsWith("#assets ") })
+            foreach ($x in $al) { if ($x -match '^#assets (\d+) ') { $cnt = [int]$Matches[1] } }
+            if ($cnt -eq 0 -and $probs.Count -gt 0) { $cnt = 1 }
+            if ($cnt -eq 0) { $st.s++; [void]$body.Append("### assets: SKIP (no rows with a Path and a Size or Format column in ASSETS.md)$nl$nl"); continue }
+            $relsNow = @()
+        }
+        foreach ($rel in $relsNow) {
             $ext = $rel.Substring($rel.LastIndexOf(".") + 1).ToLowerInvariant()
             $full = Join-Path $Root $rel
             switch ("${chk}:$ext") {
@@ -1829,6 +1854,9 @@ function Invoke-PlanCheckRun($conf, [string]$phase) {
         $pp = Join-Path $dir $f
         $w = Get-FrontValue $pp "wave"; $p = Get-FrontValue $pp "profile"
         if ($w -eq "") { $errs += "${f}: no wave: in the frontmatter" }
+        $ag = Get-FrontValue $pp "agent"
+        if ($ag -ceq "artist") { if ((Get-C $conf "artist") -cne "on") { $errs += "${f}: agent: artist, but the image agent is off (artist=on in the config, or make the images checkpoint tasks)" } }
+        elseif ($ag -ne "") { $errs += "${f}: unknown agent: '$ag' (only artist)" }
         if ($p -eq "") { if ($d -ceq "auto") { $errs += "${f}: no profile: and project.profile is auto" } }
         elseif ($allowed -cnotcontains $p) { $errs += "${f}: profile '$p' is not in project.profiles ($(Join-Commas $allowed))" }
         elseif ($rp.Count -gt 0 -and $rp -cnotcontains $p) { $warns += "${f}: profile '$p' is not on the roadmap's Profile line for phase $phase ($(Join-Commas $rp)): the objective should say why" }
@@ -1883,6 +1911,36 @@ function Invoke-PlanCheckRun($conf, [string]$phase) {
     }
     return @{ lines = $lines; ok = ($errs.Count -eq 0); retry = $retry }
 }
+# runs tools/asset.py from the project root; returns its output lines (stdout and stderr)
+function Invoke-AssetTool([string]$py, [string[]]$toolArgs) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $py
+    $psi.Arguments = ((@((Join-Path $RuntimeDir "tools/asset.py")) + $toolArgs) | ForEach-Object { ConvertTo-WinArg $_ }) -join " "
+    $psi.WorkingDirectory = $Root; $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $Utf8; $psi.StandardErrorEncoding = $Utf8
+    $psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8"
+    $p = [Diagnostics.Process]::Start($psi)
+    $so = $p.StandardOutput.ReadToEndAsync(); $se = $p.StandardError.ReadToEndAsync()
+    $p.WaitForExit()
+    $script:AssetExit = $p.ExitCode
+    return @((($so.Result + $se.Result) -replace "`r", "") -split "`n" | Where-Object { $_ -ne "" })
+}
+# asset --from <image> --to <path> [--size WxH] [--fit cover|contain] [--format F]: copy a generated
+# image into the project at its ASSETS.md size and format (tools/asset.py, Python with Pillow)
+function Invoke-Asset {
+    $o = Get-Opts $Rest
+    $u = "usage: asset --from <image> --to <path> [--size WxH] [--fit cover|contain] [--format png|jpg|webp]"
+    $from = Get-OptValue $o "from"; $to = Get-OptValue $o "to"
+    if ($from -eq "" -or $to -eq "") { Fail $u }
+    $py = Get-CheckPython; if ($py -eq "") { Fail "asset needs Python with Pillow: pip install pillow" }
+    $size = Get-OptValue $o "size"; if ($size -eq "") { $size = "-" }
+    $fit = Get-OptValue $o "fit"; if ($fit -eq "") { $fit = "cover" }
+    $fmt = Get-OptValue $o "format"; if ($fmt -eq "") { $fmt = "-" }
+    foreach ($l in @(Invoke-AssetTool $py @("convert", $from, $to, $size, $fit, $fmt))) { Write-Host $l }
+    exit $script:AssetExit
+}
+
 function Invoke-PlanCheck {
     $o = Get-Opts $Rest
     $phase = Get-PhaseArg $o "usage: plan-check --phase <N>"
@@ -2111,6 +2169,7 @@ switch ($Command) {
     "lint-artifacts" { Invoke-LintArtifacts }
     "precheck" { Invoke-Precheck }
     "plan-check" { Invoke-PlanCheck }
+    "asset" { Invoke-Asset }
     "report" { Invoke-Report }
     "handoff" { Invoke-Handoff }
     "mark" { Invoke-Mark }
@@ -2124,5 +2183,5 @@ switch ($Command) {
     "sync" { Invoke-Sync }
     "cleanup" { Invoke-Cleanup }
     "claude-run" { Invoke-ClaudeRun }
-    default { Get-Content $PSCommandPath -TotalCount 25 | Select-Object -Skip 1; exit 2 }
+    default { Get-Content $PSCommandPath -TotalCount 26 | Select-Object -Skip 1; exit 2 }
 }

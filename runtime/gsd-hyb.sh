@@ -7,6 +7,7 @@
 #   gsd-hyb.sh lint-artifacts --phase <N>         check the profile of a phase's plans and reports
 #   gsd-hyb.sh precheck --phase <N> [--timeout S]  run the plans' verify commands and profile checks
 #   gsd-hyb.sh plan-check --phase <N>             check a phase's plans before /execute (no tokens)
+#   gsd-hyb.sh asset --from <img> --to <path> [--size WxH] [--fit cover|contain]   place a generated image
 #   gsd-hyb.sh report [--phase <N>]               cost, quota, verification per phase, and advice
 #   gsd-hyb.sh handoff                            write .gsd/HANDOFF.md for the next chat
 #   gsd-hyb.sh mark --phase <N> [--event <name>]  record a Gemini quota snapshot
@@ -151,6 +152,10 @@ profile_prompt() {  # profile_prompt <role> <profiles...>: text appended to a cl
   printf '\n\n## Profiles (gsd-hyb)\n\nThe GSD-HYB profile block of the agent file is already resolved: the sections below are the\nprofile rules for this task. On what counts as evidence or as done, they win over generic rules.\nWrite `profile: <name>` in the frontmatter of every `.gsd/` file you create.\n'
   if [ "$role" = planner ]; then
     printf '\nAllowed profiles: %s. Default for a plan without `profile:`: %s. Give every plan exactly one\n`profile:` in its frontmatter; split work that needs two profiles into two plans.\n' "$(commas "$(prof_allowed)")" "$(prof_default)"
+    if in_list design "$(prof_allowed)"; then
+      if [ "$(get_c artist)" = on ]; then printf 'Image agent: on. A plan that produces raster images gets `agent: artist` in its frontmatter.\n'
+      else printf 'Image agent: off. Raster images are `checkpoint:human-verify` tasks for the user; never use `agent: artist`.\n'; fi
+    fi
   fi
   for p in "$@"; do
     printf '\n### Profile `%s`, section `%s`\n\n%s\n' "$p" "$role" "$(profile_section "$p" "$role")"
@@ -178,6 +183,11 @@ check_conf() {  # check_conf <file> -> prints errors
   [ -z "$x" ] || in_list "$x" "$LEVELS custom" || echo "quality.level must be economy|balanced|quality|custom (got '$x')"
   x="$(get_c plan_check "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "plan_check must be on|off (got '$x')"
   x="$(get_c acceptance "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "acceptance must be on|off (got '$x')"
+  x="$(get_c artist "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "artist must be on|off (got '$x')"
+  if [ "$x" = on ]; then
+    m="$(get_c artist.model "$f")"; in_list "$m" "flash pro inherit" || echo "artist.model must be flash, pro or inherit (got '$m')"
+  fi
+  x="$(get_c artist.engine "$f")"; [ -z "$x" ] || [ "$x" = gemini ] || echo "artist runs only on Gemini: generate_image exists only in native subagents"
   x="$(get_c reviewer "$f")"
   if [ -n "$x" ] && [ "$x" != off ] && [ "$x" != all ]; then
     for m in $(printf '%s' "$x" | tr ',' ' '); do
@@ -230,6 +240,10 @@ table() {
       printf '\n| %s | native subagent `%s` | %s | `invoke_subagent` |' "$(title_of "$r")" "$(agent_of "$r")" "$(label_of "$r")"
     fi
   done
+  if [ "$(get_c artist)" = on ]; then
+    local a; a="$(get_c "gemini.alias.$(get_c artist.model)")"; [ -n "$a" ] || a="Gemini"
+    printf '\n| Images | native subagent `gsd-hyb-artist` | %s [%s] | `invoke_subagent` |' "$a" "$(get_c artist.model)"
+  fi
 }
 
 # expand <template file> [KEY=VALUE ...]: config keys, TABLE, PS, SH and the given pairs
@@ -394,7 +408,7 @@ copy_runtime() {
   local src dst item
   src="$(cd "$RUNTIME_DIR" && pwd -P)"; mkdir -p "$HYB_DIR"; dst="$(cd "$HYB_DIR" && pwd -P)"
   [ "$src" = "$dst" ] && return
-  for item in gsd-hyb.ps1 gsd-hyb.sh patches.txt blocks prompts presets; do
+  for item in gsd-hyb.ps1 gsd-hyb.sh patches.txt blocks prompts presets levels tools; do
     [ -e "$src/$item" ] || continue
     rm -rf "${dst:?}/$item"; cp -R "$src/$item" "$dst/$item"
   done
@@ -1234,7 +1248,7 @@ text_banned() {  # text_banned <file> <rel> <terms file>
 # summary line and one line per failure
 precheck_run() {
   local phase="$1" to="$2" dir="$ROOT/.gsd/phases/$1" md body tmp out f rec kind ty name cmd files="" rc st n
-  local np=0 nf=0 nm=0 ns=0 have=0 fails="" profs="" p d chk checks="" commit py psh tf rel rels ext probs cnt
+  local np=0 nf=0 nm=0 ns=0 have=0 fails="" profs="" p d chk checks="" commit py psh tf rel rels ext probs cnt rels_now
   md="$(mktemp)"; body="$(mktemp)"; tmp="$(mktemp)"; out="$(mktemp)"
   commit="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)"; commit="${commit:-none}"
   add_fail() { fails="${fails}  - $1
@@ -1325,12 +1339,24 @@ EOF
   for chk in $checks; do
     probs="$(mktemp)"; : > "$probs"; cnt=0
     case "$chk" in
-      words|headings|links|banned) ;;
-      *) ns=$((ns + 1)); printf '### %s: SKIP (unknown check; built-in: words, headings, links, banned)\n\n' "$chk" >> "$body"; rm -f "$probs"; continue ;;
+      words|headings|links|banned|assets) ;;
+      *) ns=$((ns + 1)); printf '### %s: SKIP (unknown check; built-in: words, headings, links, banned, assets)\n\n' "$chk" >> "$body"; rm -f "$probs"; continue ;;
     esac
     if [ "$chk" = banned ] && [ ! -f "$ROOT/.gsd/checks/banned.txt" ]; then
       ns=$((ns + 1)); printf '### banned: SKIP (no .gsd/checks/banned.txt: one term per line)\n\n' >> "$body"; rm -f "$probs"; continue
     fi
+    if [ "$chk" = assets ]; then
+      # every asset row of ASSETS.md: file present, size and format as listed (tools/asset.py)
+      py="$(check_python)"
+      if [ ! -f "$ROOT/ASSETS.md" ]; then ns=$((ns + 1)); printf '### assets: SKIP (no ASSETS.md at the project root)\n\n' >> "$body"; rm -f "$probs"; continue; fi
+      if [ -z "$py" ]; then ns=$((ns + 1)); printf '### assets: SKIP (no python)\n\n' >> "$body"; rm -f "$probs"; continue; fi
+      (cd "$ROOT" && "$py" "$RUNTIME_DIR/tools/asset.py" check ASSETS.md . 2>&1) | tr -d '\r' > "$out"
+      grep -v '^#assets ' "$out" | grep . >> "$probs"
+      cnt="$(sed -n 's/^#assets \([0-9]*\) .*/\1/p' "$out")"; [ -n "$cnt" ] || cnt=0
+      [ "$cnt" -eq 0 ] && [ -s "$probs" ] && cnt=1
+      if [ "$cnt" -eq 0 ]; then ns=$((ns + 1)); printf '### assets: SKIP (no rows with a Path and a Size or Format column in ASSETS.md)\n\n' >> "$body"; rm -f "$probs"; continue; fi
+      rels_now=""
+    else rels_now="$rels"; fi
     while IFS= read -r rel; do
       [ -n "$rel" ] || continue
       ext="$(printf '%s' "${rel##*.}" | tr 'A-Z' 'a-z')"
@@ -1349,7 +1375,7 @@ EOF2
         banned:md|banned:markdown|banned:txt) text_banned "$ROOT/$rel" "$rel" "$ROOT/.gsd/checks/banned.txt" >> "$probs"; cnt=$((cnt + 1)) ;;
       esac
     done <<EOF
-$rels
+$rels_now
 EOF
     if [ "$cnt" -eq 0 ]; then ns=$((ns + 1)); printf '### %s: SKIP (no matching text file in the plans'"'"' <files>)\n\n' "$chk" >> "$body"
     elif [ "$chk" = words ]; then printf '### words: INFO\n\n~~~~\n%s\n~~~~\n\n' "$(cat "$probs")" >> "$body"
@@ -1456,6 +1482,11 @@ plan_check_run() {
     np=$((np + 1)); tasks=0
     w="$(front_value "$dir/$f" wave)"; p="$(front_value "$dir/$f" profile)"
     [ -n "$w" ] || add_e "$f: no wave: in the frontmatter"
+    case "$(front_value "$dir/$f" agent)" in
+      "") ;;
+      artist) [ "$(get_c artist)" = on ] || add_e "$f: agent: artist, but the image agent is off (artist=on in the config, or make the images checkpoint tasks)" ;;
+      *) add_e "$f: unknown agent: '$(front_value "$dir/$f" agent)' (only artist)" ;;
+    esac
     if [ -z "$p" ]; then [ "$d" = auto ] && add_e "$f: no profile: and project.profile is auto"
     elif ! in_list "$p" "$allowed"; then add_e "$f: profile '$p' is not in project.profiles ($(commas "$allowed"))"
     elif [ -n "$rp" ] && ! in_list "$p" "$rp"; then add_w "$f: profile '$p' is not on the roadmap's Profile line for phase $phase ($(commas "$rp")): the objective should say why"; fi
@@ -1509,6 +1540,19 @@ EOF2
     fi
   fi
   [ $ne -eq 0 ]
+}
+
+# asset --from <image> --to <path> [--size WxH] [--fit cover|contain] [--format F]: copy a generated
+# image into the project at its ASSETS.md size and format (tools/asset.py, Python with Pillow)
+cmd_asset() {
+  local u="usage: asset --from <image> --to <path> [--size WxH] [--fit cover|contain] [--format png|jpg|webp]" from to py size fit fmt
+  from="$(opt from "$@")"; to="$(opt to "$@")"
+  size="$(opt size "$@")"; fit="$(opt fit "$@")"; fmt="$(opt format "$@")"
+  { [ -n "$from" ] && [ "$from" != 1 ] && [ -n "$to" ] && [ "$to" != 1 ]; } || fail "$u"
+  py="$(check_python)"; [ -n "$py" ] || fail "asset needs Python with Pillow: pip install pillow"
+  # "-" stands for an empty value (PowerShell drops empty arguments to programs)
+  "$py" "$RUNTIME_DIR/tools/asset.py" convert "$from" "$to" "${size:--}" "${fit:-cover}" "${fmt:--}" | tr -d '\r'
+  return "${PIPESTATUS[0]}"
 }
 
 cmd_plan_check() {
@@ -1879,6 +1923,7 @@ case "$CMD" in
   lint-artifacts) cmd_lint_artifacts "$@" ;;
   precheck) cmd_precheck "$@" ;;
   plan-check) cmd_plan_check "$@" ;;
+  asset) cmd_asset "$@" || exit $? ;;
   report) cmd_report "$@" ;;
   handoff) cmd_handoff "$@" ;;
   mark) cmd_mark "$@" ;;
@@ -1892,5 +1937,5 @@ case "$CMD" in
   sync) cmd_sync ;;
   cleanup) cmd_cleanup "$@" ;;
   claude-run) cmd_claude_run "$@" ;;
-  *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

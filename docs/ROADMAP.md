@@ -5,6 +5,9 @@ Goal: the best trade-off between **result quality** and **token use**, for any k
 
 Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a measurement
 
+Where we are (2026-12-13): phases 0, 1, 2a, 3, 4, 5 and 6 implemented on `dev/v1.1`. Open: bench
+2b (`t4`, Gemini runs from the IDE), IDE runs of phases 3-6, phase 7 and phase 8.
+
 ---
 
 ## Principles
@@ -163,40 +166,7 @@ Status 2026-12-13: implemented; parity test covers precheck (pass, fail, manual,
 timeout, not a command, profile checks, project checks), report with advice and handoff. Open:
 the `t4` exit check (needs the bench project of phase 2a/7) and an IDE run of a full phase.
 
-## Phase 5: Research Decision`): propose profiles, then
-      `set` + `apply`; roadmap phases get their profile. Same block in `/new-milestone`.
-- [x] Brownfield: proposal also uses `.gsd/ARCHITECTURE.md` from `/map`.
-- [x] `lint-artifacts`: plan frontmatter (valid profile), SUMMARY/VERIFICATION declare the profile
-      applied. Run by `close-wave` and after every `claude-run`.
-- [?] Optional `spec-review` (`claude-run --role planner --mode spec-review`): one Opus call per
-      project that checks SPEC for vague or contradictory points and unverifiable success criteria
-      before the roadmap. Kept only if the bench shows fewer gap closures.
-
-**Exit:** parity test, apply/restore on a scratch project, v1.0 configs upgrade cleanly,
-bench `t1` re-run with no regression.
-
-Status 2026-12-13: implemented except `spec-review`. Parity test 56/56 (the profiles scenario
-compares the prompts of both scripts with `GSD_HYB_DRY_RUN=1`). Open: an IDE run on a real
-project and the bench `t1` re-run.
-
-## Phase 4 — Deterministic checks and metrics
-
-- [ ] `precheck N`: runs the plans' `verify:` commands and the profile's `checks`, writes
-      `.gsd/phases/N/PRECHECK.md`, which the verifier uses as gathered evidence.
-- [ ] Minimal built-in checks in both scripts: word count, heading structure, banned terms, local
-      links. Project-specific checks (e.g. a scene-graph checker) live in `.gsd/checks/` and are
-      called by `precheck`.
-- [ ] `report`: per phase, Claude cost, Gemini quota delta (`agy usage` at start and end),
-      first-pass verification, gap closures, escalations, announcements without launch.
-- [ ] Advisor: after a few phases `report` suggests config changes (e.g. "3 phases passed first
-      time with an Opus planner: try Sonnet"; "2 gap closures on writing: enable the reviewer").
-      Suggestions only; nothing changes without the user's confirmation.
-- [ ] Optional per-phase cost threshold with a warning.
-- [ ] `HANDOFF.md` written by `cleanup` at phase close, to start the next chat small.
-
-**Exit:** on `t4`, `precheck` catches every planted graph defect.
-
-## Phase 5 — New roles (S5 ok; acceptance redesigned after S6)
+## Phase 5 — New roles (S5 ok; acceptance redesigned after S6) — implemented
 
 - [x] `plan-checker` → **`plan-check` script** (2026-12-13). Bench 2a showed that every planner
       defect was objective (prose in `<verify>`, file names, profile), so a script finds them at no
@@ -218,20 +188,23 @@ project and the bench `t1` re-run.
       Order in `/execute`: waves → acceptance → precheck → verifier.
       Extra check from the transcripts (they are local): the acceptance agent must not have read
       source files. A violation is reported by `lint-artifacts`.
-- [ ] `reviewer` (optional): quality pass with a model of a **different family** from the
-      executor's; on by default only for writing and design.
-- [ ] For each role: generated agent file (conditional, like `gsd-hyb-escalation.md`),
-      `prompts/<role>.md`, routing blocks, config keys, wizard step, preset and quality-level values.
+- [x] For each role: `prompts/<role>.md`, a `## <role>` section in every profile, routing blocks
+      in `/verify`, config keys, presets and quality-level values. Acceptance and reviewer run
+      through `claude-run`, so they need no generated agent file.
+- Original plan, not kept: reviewer on by default for writing and design; max gap closures per
+  level; acceptance on in `balanced`. The bench gave no gain that justifies them.
 
-Quality levels (to be confirmed by the bench):
+Quality levels as implemented (`runtime/levels/*.conf`; a key set by hand turns the level into
+`custom`):
 
 | | economy | balanced (default) | quality |
 |---|---|---|---|
-| plan-checker | off | on, cheap model | on |
-| acceptance | script checks only | on | on, detailed rubrics |
-| reviewer | off | writing/design only | all profiles |
-| Claude models | Sonnet where the bench allows | as the bench says | Opus |
-| max gap closures per phase | 1 | 2 | 3 |
+| plan-check (script) | on, no retry | on, 1 retry | on, 1 retry |
+| acceptance | off | off | on |
+| reviewer | off | off | all profiles, Opus |
+| Claude models | Sonnet, Haiku executor | Sonnet; Opus researcher and escalation | Opus planner, verifier, escalation; Sonnet executor (high) |
+| Gemini models | flash; pro escalation | pro plan/research, flash execute/verify | pro except executor and debugger |
+| artist model (phase 6) | flash | flash | pro |
 
 **Exit:** bench C vs C + checker + acceptance on `t1` and `t4`; defaults only on a measured gain.
 
@@ -241,19 +214,28 @@ defects with no false failures, but the executor's own tests also caught 9 of 9,
 measured gain and acceptance stays on only in `quality`. Open: the `t4` bench (phase 2b/7), where
 own tests are weak, and an IDE run of the new blocks.
 
-## Phase 6 — Artist and images (S1–S3 positive: go)
+## Phase 6 — Artist and images (S1–S3 positive: go) — implemented
 
-- [ ] `gsd-hyb-artist` agent: Gemini only. Its `tools:` list holds the GSD tools plus
+- [x] `gsd-hyb-artist` agent: Gemini only. Its `tools:` list holds the GSD tools plus
       `generate_image` (without the list it gets no file tools). `set` rejects impossible routings.
-- [ ] Contracts `ART_BIBLE.md` and `ASSETS.md`; one `checkpoint: human` to approve the reference
+- [x] Contracts `ART_BIBLE.md` and `ASSETS.md`; one `checkpoint: human` to approve the reference
       assets (character sheets, key style frames); every later asset uses them as references.
-- [ ] Post-processing script (crop, resize, format, palette) in Python with Pillow, or ImageMagick.
-- [ ] `sync` and `cleanup` extended to the paths listed in `ASSETS.md`; setup suggests Git LFS for
-      `assets/`.
-- [ ] Multimodal verification against the art bible with the acceptance rubric; bounded retries.
+- [x] Post-processing script (crop, resize, format) in Python with Pillow: `asset` command.
+      Palette reduction not done (no need found yet).
+- [~] Setup suggests Git LFS for `assets/` (done); `sync` and `cleanup` extended to the paths
+      listed in `ASSETS.md` (deferred, see status).
+- [x] Multimodal verification against the art bible and the reference images (design profile
+      verifier); `assets` precheck check for path, size and format; at most 2 regenerations.
 
 **Exit:** 5-8 assets of one character in different scenes judged consistent by the verifier and
 the user.
+
+Status 2026-12-13: implemented: `artist=on` generates `gsd-hyb-artist`; `agent: artist` routing in
+`/execute`; `asset` command (Pillow; same bytes from both scripts); `assets` precheck check;
+design profile with `ART_BIBLE.md`, reference approval checkpoint and at most 2 regenerations.
+Deferred: `sync` copying uncommitted images from worktrees (`cleanup` already keeps such a
+worktree, and the artist commits each task). Open: the exit check, an IDE run by the user with
+the kit in `../artist-test/`.
 
 ## Phase 7 — Mixed projects
 
@@ -267,8 +249,9 @@ the user.
 
 ## Phase 8 — Release
 
-- [ ] README, SKILL.md, CHANGELOG, presets per profile and quality level.
-- [ ] Tags: `v1.1.0` after phase 3; `v1.2.0` after phases 4-7.
+- [~] README, SKILL.md, CHANGELOG, presets per profile and quality level (updated with each phase).
+- [ ] Tags: `v1.1.0` after phase 3; `v1.2.0` after phases 4-7. Not tagged yet: phases 3-6 are
+      on `dev/v1.1`, unpushed; the global skill is re-installed only at release.
 
 ---
 

@@ -484,6 +484,58 @@ step "apply (plan-check and optional blocks removed)" apply
 step "init-config A custom --force" init-config --preset A --level custom --force
 step "status custom" status
 
+# ---------------------------------------------------------------- scenario 6: artist and assets
+echo; echo "scenario 6: artist and assets"
+P_PS="$WORK/ps6/proj"; P_SH="$WORK/sh6/proj"
+make_project "$P_PS"; make_project "$P_SH"
+HAVE_PIL=0; python -c "import PIL" 2>/dev/null && HAVE_PIL=1
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd/phases/1" "$d/gen"
+  printf '# Roadmap\n\n## Phases\n\n### Phase 1: Hero\n**Profile:** design\n' > "$d/.gsd/ROADMAP.md"
+  printf -- '---\nphase: 1\nplan: 1\nwave: 1\nprofile: design\nagent: artist\n---\n<task type="auto"><name>Hero sheet</name><files>assets/hero/sheet.png</files><verify>python .agents/gsd-hyb/tools/asset.py check ASSETS.md .</verify><done>sheet placed</done></task>\n' > "$d/.gsd/phases/1/1-PLAN.md"
+  printf -- '---\nphase: 1\nplan: 2\nwave: 1\nprofile: design\nagent: painter\n---\n<task type="auto"><name>Other</name><files>assets/x.png</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/2-PLAN.md"
+  cat > "$d/ASSETS.md" <<'AS'
+# Assets
+
+| Id | Path | Size | Format | Status | Reference |
+|---|---|---|---|---|---|
+| sheet | `assets/hero/sheet.png` | 256x256 | png | draft | |
+| icon | assets/hero/icon.webp | 64x32 | webp | draft | sheet |
+| wrong | assets/hero/sheet.png | 128x128 | jpg | draft | |
+| missing | assets/hero/run.png | 256x256 | png | draft | |
+| later | assets/hero/jump.png | 256x256 | png | planned | |
+AS
+  # a 300x200 test image written with the standard library (PNG, RGB)
+  python - "$d/gen/raw.png" <<'PY'
+import struct, sys, zlib
+w, h = 300, 200
+raw = b"".join(b"\x00" + b"".join(bytes([(x * 255) // w, (y * 255) // h, 90]) for x in range(w)) for y in range(h))
+def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+PY
+done
+
+step "init-config C" init-config --preset C
+step "set design profile" set project.profiles=code,design project.profile=design
+step "set artist on a claude engine (refused)" set artist=on artist.engine=claude
+step "set bad artist model" set artist=on artist.model=claude-opus-5-5
+step "set artist on" set artist=on
+step "apply (artist agent and routing block)" apply
+step "status with the artist" status
+dry_step "planner prompt with the image agent" claude-run --role planner --phase 1
+step "plan-check (unknown agent)" plan-check --phase 1
+step "asset bad args" asset --from gen/raw.png
+step "asset missing source" asset --from gen/none.png --to assets/x.png
+if [ "$HAVE_PIL" = 1 ]; then
+  step "asset cover" asset --from gen/raw.png --to assets/hero/sheet.png --size 256x256
+  step "asset contain webp" asset --from gen/raw.png --to assets/hero/icon.webp --size 64x32 --fit contain
+  step "asset bad size" asset --from gen/raw.png --to assets/hero/b.png --size big
+else echo "skip  asset steps (no Pillow)"; fi
+step "precheck with the assets check" precheck --phase 1 --timeout 5
+step "set artist off" set artist=off
+step "apply (artist removed)" apply
+step "plan-check (artist off)" plan-check --phase 1
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

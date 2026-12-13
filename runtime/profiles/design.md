@@ -1,9 +1,9 @@
 ---
 profile: design
 summary: Visual design expressed as files (SVG, CSS, layouts, tokens). Evidence is format and token checks plus a rubric scored on rendered output.
-artifacts: DESIGN_TOKENS.json, ASSETS.md
+artifacts: DESIGN_TOKENS.json, ASSETS.md, ART_BIBLE.md
 commit_type: design
-checks: links
+checks: links, assets
 ---
 
 # Profile: design
@@ -12,11 +12,18 @@ Design work here is what can be written as files: SVG, CSS, layout code, design 
 specifications. Two shared files keep it consistent:
 
 - `DESIGN_TOKENS.json`: colours, typography, spacing, radii — the only values designs may use.
-- `ASSETS.md`: every asset with its id, path, size, format and where it is used.
+- `ASSETS.md` (project root): a Markdown table with the columns `Id | Path | Size | Format |
+  Status | Reference | Used in`. `Size` is `WIDTHxHEIGHT` in pixels, `Format` is `png`, `jpg`,
+  `webp`, `gif` or `svg`; `Status` is `planned`, `draft` or `approved`; `Reference` names the
+  approved images a new asset must match. The `assets` check of precheck verifies every row that
+  is not `planned` (file present, size, format).
 
-Raster illustrations need an image generation agent. Until the project has one, a task that needs
-a raster image is a `checkpoint:human-verify` task: the user provides the file, and the agents
-check it against `ASSETS.md`.
+**Raster images.** With `artist=on` in `.agents/gsd-hyb/config`, the native subagent
+`gsd-hyb-artist` generates them (`generate_image`). Without it, a task that needs a raster image is
+a `checkpoint:human-verify` task: the user provides the file, and the agents check it against
+`ASSETS.md`. Projects with generated images also keep `ART_BIBLE.md` at the root: style in words,
+palette (token names), each recurring character or object with its distinguishing features and its
+approved reference images, a prompt prefix used for every generation, and a do/don't list.
 
 ## researcher
 
@@ -27,6 +34,15 @@ check it against `ASSETS.md`.
 ## planner
 
 - The first design plan creates `DESIGN_TOKENS.json` and `ASSETS.md` when missing.
+- With `artist=on`, a plan whose tasks produce raster images gets `agent: artist` in its
+  frontmatter (one plan = images only; code or layout work goes in another plan). Without it, those
+  tasks are `checkpoint:human-verify` tasks for the user.
+- Images need references first: the first image plan writes `ART_BIBLE.md`, generates the
+  reference sheets (each character, key style frames) and ends with a `checkpoint:human-verify`
+  task where the user approves them (status `approved` in `ASSETS.md`). Later image plans depend on
+  it and list those references in each asset's `Reference` column.
+- An image task's `<verify>` is the precheck command for assets, e.g.
+  `python .agents/gsd-hyb/tools/asset.py check ASSETS.md .`, plus `rubric:` lines for the look.
 - Must-haves are checkable: sizes and formats from `ASSETS.md`, "only colours from
   DESIGN_TOKENS.json", contrast ratios, plus rubric criteria with thresholds for the look.
 
@@ -45,6 +61,9 @@ check it against `ASSETS.md`.
 - Check contrast ratios for text colours.
 - Score rubric criteria from 1 to 5 by looking at the rendered output; cite the file for each
   score. A criterion under its threshold fails the phase.
+- Generated images: open each new asset next to the references its `ASSETS.md` row names and
+  score consistency with `ART_BIBLE.md` (features, palette, style) from 1 to 5; under 4 fails the
+  asset. An asset still `draft` after the artist's retries needs the user's decision: report it.
 
 ## debugger
 
@@ -67,3 +86,13 @@ check it against `ASSETS.md`.
 - Check consistency across screens or assets: spacing, alignment, type scale, colour use,
   states (hover, empty, error), and accessibility (contrast, text size, alt text).
 - Every finding names the file and the token or value that should be used instead.
+
+## artist
+
+- Every prompt starts with the art bible's prompt prefix; name the distinguishing features of
+  the character or object again in each prompt, even with references.
+- Pass the approved references of the asset (its `Reference` column) as `ImagePaths`; never use
+  a `draft` image as a reference.
+- Place every image with the gsd-hyb `asset` command at the size and format of its row; keep
+  text out of generated images (add text in layout files instead).
+- At most 2 regenerations per asset; record each attempt's prompt in the summary.

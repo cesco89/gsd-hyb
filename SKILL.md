@@ -136,6 +136,12 @@ user that `/new-project` will ask for the profiles right after writing SPEC.md.
    (comma-separated, no spaces). A custom profile is a file
    `.agents/gsd-hyb/profiles/<name>.md` with the same sections as the built-in ones: offer to
    write it when no built-in profile fits.
+4. When `design` is among the profiles, ask whether the project needs **generated raster
+   images** (illustrations, characters, textures). Yes → `HYB set artist=on` (the Gemini subagent
+   `gsd-hyb-artist`, the only agent with `generate_image`; images use the Gemini quota, about one
+   short subagent each). Then check `python -c "import PIL"`: if it fails, tell the user the
+   `asset` step needs `pip install pillow`. Suggest Git LFS for `assets/`
+   (`git lfs track "assets/**"`). No → raster images stay checkpoint tasks for the user.
 
 ### 4. Proposal: preset C (default)
 
@@ -265,7 +271,9 @@ billing per provider, the recommended chat model, and what will change:
 - with `plan_check=on` (every level): a plan-check step in `/plan` (zero tokens; at most one
   planner retry when the level allows it);
 - with `acceptance=on` or `reviewer` not `off` (level `quality`): steps before the verifier in
-  `/execute` that run `claude-run --role acceptance` / `--role reviewer`.
+  `/execute` that run `claude-run --role acceptance` / `--role reviewer`;
+- with `artist=on`: `.agents/agents/gsd-hyb-artist.md` and a step in `/execute` that sends plans
+  marked `agent: artist` to it.
 Backups go to `.gsd-hyb/backups/`. Ask for confirmation.
 
 ### 9. Write and apply

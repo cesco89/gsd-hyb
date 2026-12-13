@@ -33,6 +33,22 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   precheck block and prompt explain how to use `ACCEPTANCE.md` and `REVIEW.md`. Profiles gained
   `## acceptance` and `## reviewer` sections. Level `quality` turns both on.
 
+### Added (phase 6: images)
+- **Artist** (`artist=on`, `artist.model`): generated agent `gsd-hyb-artist`, Gemini only (its
+  `tools:` list adds `generate_image`; `set` refuses another engine). Plans with `agent: artist`
+  go to it in `/execute`; `plan-check` rejects them while it is off. It works from `ART_BIBLE.md`
+  and approved references, at most 2 regenerations per image.
+- **`asset`** command (`runtime/tools/asset.py`, Python with Pillow, the same program for both
+  scripts): crop or pad, resize and convert a generated image to its `ASSETS.md` size and format.
+- **`assets` check** (design profile): precheck checks every `ASSETS.md` row that is not
+  `planned` for presence, size and format (standard library only).
+- Design profile: `ASSETS.md` table format, `ART_BIBLE.md`, reference approval checkpoint, a
+  `## artist` section, and reference comparison for the verifier.
+
+### Fixed
+- `apply` now copies `levels/` (and `tools/`) into `.agents/gsd-hyb/`: `set quality.level=` failed
+  from the project copy.
+
 ### Changed
 - From bench 2a ([docs/BENCH-2A.md](docs/BENCH-2A.md)):
   - `precheck` checks each `<verify>` with `bash -n` first, so a command with prose after it is

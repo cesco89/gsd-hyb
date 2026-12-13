@@ -37,6 +37,8 @@ block|.agent/workflows/plan.md|## 7. Verify Plans (Checker Logic)|plan-check|pla
 
 # --- execution
 block|.agent/workflows/execute.md|### 6b. Delegate Each Plan in the Wave|route-executor|exec.{engine}.md|executor|--phase {N} --plan .gsd/phases/{N}/{n}-PLAN.md|
+# image plans (agent: artist) go to gsd-hyb-artist; lands above the executor block
+block|.agent/workflows/execute.md|### 6b. Delegate Each Plan in the Wave|route-artist|route-artist.md|||if:artist=on
 block|.agent/workflows/execute.md|### 6d. Close the Wave|close-wave|close-wave.md|||
 
 # --- verification
@@ -81,6 +83,7 @@ block|.agents/agents/gsd-debugger.md|# System Prompt|guard|guard.{engine}.md|deb
 # --- generated files
 file|.agents/rules/gsd-hybrid.md|rule.md|always
 file|.agents/agents/gsd-hyb-escalation.md|escalation-agent.md|escalation.engine=gemini
+file|.agents/agents/gsd-hyb-artist.md|artist-agent.md|artist=on
 
 # --- pointers and housekeeping
 block|PROJECT_RULES.md|@end|project-rules|project-rules.md|||
