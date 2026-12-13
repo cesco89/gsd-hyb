@@ -100,25 +100,27 @@ Deliverable from us: a minimal agent file, a scratch project and a step-by-step 
 **Exit:** role × model × domain table → recommended presets per profile and per quality level.
 Cost to plan for: ~72 short Claude runs plus grader passes; the Gemini runs of t4 are manual.
 
-## Phase 3 — Profiles core (release v1.1)
+## Phase 3 — Profiles core (release v1.1) — implemented
 
-- [ ] Config: `project.profiles` (allowed list), `project.profile` (default or `auto`),
-      `quality.level` (`economy|balanced|quality`). Validated by `set`; old configs stay valid.
-- [ ] `runtime/profiles/`: `code`, `writing`, `research`, `data`, `design`, plus user `custom-*.md`.
-      Each has a machine-readable header (`checks`, `artifacts`, `commit_type`) and one section per
+- [x] Config: `project.profiles` (allowed list), `project.profile` (default or `auto`). Validated
+      by `set`; old configs stay valid (no key = `code`). `quality.level` moved to phase 5: it only
+      makes sense once the roles it switches exist.
+- [x] `runtime/profiles/`: `code`, `writing`, `research`, `data`, `design`, plus custom ones in
+      `.agents/gsd-hyb/profiles/`. Each has a header (`summary`, `artifacts`, `commit_type`; the
+      `checks` list comes with `precheck` in phase 4) and one section per
       role (`## researcher`, `## planner`, `## executor`, `## verifier`, `## debugger`, ...).
-- [ ] Block `profile.md` in every `gsd-*` agent and the escalation agent (dynamic loading).
-- [ ] `claude-run`: resolves the plan's profile (frontmatter `profile:` → config default) and adds
+- [x] Block `profile.md` in every `gsd-*` agent and the escalation agent (dynamic loading).
+- [x] `claude-run`: resolves the plan's profile (frontmatter `profile:` → config default) and adds
       only the role's section to the prompt; stops before any token is spent when the profile is
       `auto` or not allowed.
-- [ ] Plan template: `profile:` in the frontmatter; planner prompt: one plan = one profile.
-- [ ] Wizard (`SKILL.md`): profile step proposed from SPEC; quality-level step replaces the plain
-      preset choice (presets stay as the advanced path).
-- [ ] Block in `/new-project` after SPEC.md and before the roadmap (anchors to verify on GSD 1.6.0:
-      `## Phase 4: Write SPEC.md` / `## Phase 7: Create Roadmap`): propose profiles, then
+- [x] Plan template: `profile:` in the frontmatter; planner prompt: one plan = one profile.
+- [x] Wizard (`SKILL.md`): profile step proposed from SPEC (step 3b and `/gsd-hyb profile`). The
+      quality-level step comes with phase 5.
+- [x] Block in `/new-project` after SPEC.md and before the roadmap (anchor on GSD 1.6.0:
+      `## Phase 5: Research Decision`): propose profiles, then
       `set` + `apply`; roadmap phases get their profile. Same block in `/new-milestone`.
-- [ ] Brownfield: proposal also uses the `/map` output.
-- [ ] `lint-artifacts`: plan frontmatter (valid profile), SUMMARY/VERIFICATION declare the profile
+- [x] Brownfield: proposal also uses `.gsd/ARCHITECTURE.md` from `/map`.
+- [x] `lint-artifacts`: plan frontmatter (valid profile), SUMMARY/VERIFICATION declare the profile
       applied. Run by `close-wave` and after every `claude-run`.
 - [?] Optional `spec-review` (`claude-run --role planner --mode spec-review`): one Opus call per
       project that checks SPEC for vague or contradictory points and unverifiable success criteria
@@ -126,6 +128,10 @@ Cost to plan for: ~72 short Claude runs plus grader passes; the Gemini runs of t
 
 **Exit:** parity test, apply/restore on a scratch project, v1.0 configs upgrade cleanly,
 bench `t1` re-run with no regression.
+
+Status 2026-12-13: implemented except `spec-review`. Parity test 56/56 (the profiles scenario
+compares the prompts of both scripts with `GSD_HYB_DRY_RUN=1`). Open: an IDE run on a real
+project and the bench `t1` re-run.
 
 ## Phase 4 — Deterministic checks and metrics
 

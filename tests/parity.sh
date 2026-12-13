@@ -129,6 +129,66 @@ step "apply refused" apply
 if diff "$WORK/before.txt" <(manifest "$P_SH") > /dev/null; then PASS=$((PASS + 1)); echo "ok    refused apply left every file unchanged"
 else FAIL=$((FAIL + 1)); echo "FAIL  refused apply changed files"; fi
 
+# ---------------------------------------------------------------- scenario 3: profiles
+echo; echo "scenario 3: profiles"
+P_PS="$WORK/ps3/proj"; P_SH="$WORK/sh3/proj"
+make_project "$P_PS"; make_project "$P_SH"
+plan_file() {  # plan_file <n> <profile or empty>
+  local fm="---
+phase: 1
+plan: $1
+wave: 1"
+  [ -n "$2" ] && fm="$fm
+profile: $2"
+  printf '%s\n---\n\n# Plan 1.%s\n' "$fm" "$1"
+}
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd/phases/1"
+  printf '# Roadmap\n\n### Phase 1: Test\n' > "$d/.gsd/ROADMAP.md"
+  plan_file 1 writing > "$d/.gsd/phases/1/1-PLAN.md"
+  plan_file 2 "" > "$d/.gsd/phases/1/2-PLAN.md"
+  plan_file 3 '"Bogus"' > "$d/.gsd/phases/1/3-PLAN.md"
+  printf -- '---\nphase: 1\nplan: 1\nprofile: writing\n---\n# Summary\n' > "$d/.gsd/phases/1/1-SUMMARY.md"
+  printf -- '---\nphase: 1\nplan: 2\n---\n# Summary\n' > "$d/.gsd/phases/1/2-SUMMARY.md"
+done
+
+# dry_step <label> <args>: claude-run with GSD_HYB_DRY_RUN=1 (prints the prompt, calls no model)
+dry_step() { export GSD_HYB_DRY_RUN=1; step "$@"; unset GSD_HYB_DRY_RUN; }
+
+step "init-config C" init-config --preset C
+step "status with profile auto" status
+dry_step "claude-run planner refused while auto" claude-run --role planner --phase 1
+step "set unknown profile" set project.profiles=code,nope project.profile=code
+step "set default outside the list" set project.profiles=code,writing project.profile=data
+step "set invalid profile name" set project.profiles=Code project.profile=Code
+step "set profiles" set project.profiles=code,writing project.profile=code
+step "apply with profiles" apply
+step "verify" verify
+step "status" status
+step "check-anchors (with new-project and new-milestone)" check-anchors
+step "lint reports problems" lint-artifacts --phase 1
+step "lint bad args" lint-artifacts
+step "lint missing phase" lint-artifacts --phase 9
+dry_step "claude-run planner prompt" claude-run --role planner --phase 1
+step "route executor and verifier to claude" set executor.engine=claude executor.model=claude-sonnet-5-5 executor.effort=medium verifier.engine=claude verifier.model=claude-sonnet-5-5 verifier.effort=medium
+dry_step "claude-run executor, plan profile writing" claude-run --role executor --phase 1 --plan .gsd/phases/1/1-PLAN.md
+dry_step "claude-run executor, plan without profile" claude-run --role executor --phase 1 --plan .gsd/phases/1/2-PLAN.md
+dry_step "claude-run executor, profile not allowed" claude-run --role executor --phase 1 --plan .gsd/phases/1/3-PLAN.md
+dry_step "claude-run verifier refused (bad plan)" claude-run --role verifier --phase 1
+for d in "$P_PS" "$P_SH"; do rm -f "$d/.gsd/phases/1/3-PLAN.md"; done
+dry_step "claude-run verifier, mixed phase" claude-run --role verifier --phase 1
+dry_step "claude-run escalation" claude-run --role escalation --phase 1
+for d in "$P_PS" "$P_SH"; do
+  printf -- '---\nprofile: custom-game\n---\n\n# Profile: custom-game\n\n## executor\n\nCustom rule.\n' > "$d/.agents/gsd-hyb/profiles/custom-game.md"
+done
+step "set custom profile" set project.profiles=code,writing,custom-game
+step "apply keeps the custom profile" apply
+step "lint" lint-artifacts --phase 1
+for d in "$P_PS" "$P_SH"; do sed -i '/^project\.profile/d' "$d/.agents/gsd-hyb/config"; done
+step "legacy config: status" status
+step "legacy config: lint" lint-artifacts --phase 1
+dry_step "legacy config: executor uses code" claude-run --role executor --phase 1 --plan .gsd/phases/1/2-PLAN.md
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

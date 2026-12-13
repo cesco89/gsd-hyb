@@ -6,6 +6,22 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
 ## [Unreleased]
 
 ### Added
+- **Profiles** (`runtime/profiles/`: `code`, `writing`, `research`, `data`, `design`, plus custom
+  ones in `.agents/gsd-hyb/profiles/`). A profile tells every role how a kind of work is done and
+  what counts as evidence. Config keys `project.profiles` and `project.profile` (`auto` until
+  chosen); one profile per plan (`profile:` in its frontmatter). A config without the keys works
+  as `code`.
+  - Every `gsd-*` agent gets a profile block and reads its role's section at run time; the
+    Gemini escalation agent too.
+  - `claude-run` resolves the profiles (plan, phase or project default), stops before any model
+    call when they are unset or not allowed, and adds only the needed sections to the prompt.
+  - `/new-project` proposes the profiles right after SPEC.md; `/new-milestone` proposes new ones.
+  - New subcommand in the skill: `/gsd-hyb profile`.
+- `lint-artifacts --phase N`: plans and reports must carry a valid `profile:`. Run at the end of
+  each wave and after each `claude-run`.
+- `GSD_HYB_DRY_RUN=1` makes `claude-run` print the prompt it would send and exit; the parity test
+  uses it to compare the prompts of the two scripts.
+- `status` and `detect` show the profiles.
 - `docs/ROADMAP.md`: plan for profiles, quality levels, new roles and benchmarks (v1.1 → v1.2).
 - `check-anchors [--dir <path>]`: checks that every anchor in `patches.txt` exists exactly once in a
   GSD tree. `detect --remote` runs it against the upstream repository (`gsd.upstream_anchors`).
@@ -22,6 +38,9 @@ Differences between the two scripts found by the new parity test:
   (`block|file|anchor: reason`), and a missing agent file reports `missing file` instead of a
   localized .NET exception.
 - `init-config` reports the existing config as `.agents/gsd-hyb/config`, not as an absolute path.
+- bash `claude-run` joined `_common.md` and the role prompt without the blank line between them
+  (shell command substitution dropped it): the Claude agent read "...short lines.Agent
+  definition: ...". Both scripts now send the same prompt.
 
 Other fixes:
 - A refused `apply` (patch errors) no longer copies the runtime into `.agents/gsd-hyb/`: it now

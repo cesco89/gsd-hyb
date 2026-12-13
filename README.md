@@ -28,6 +28,7 @@ result and roll back on failure.
 - [Installation](#installation)
 - [Quick start](#quick-start)
 - [Roles and presets](#roles-and-presets)
+- [Profiles](#profiles)
 - [What the setup asks](#what-the-setup-asks)
 - [Day-to-day use](#day-to-day-use)
 - [Subcommands](#subcommands)
@@ -155,6 +156,47 @@ the models that actually answered and warns if the configured one is not among t
 
 ---
 
+## Profiles
+
+GSD was designed for software, where "done" means a command passes. Other kinds of work need other
+evidence. A **profile** tells every role how one kind of work is done and what counts as proof
+that it is done. Every project lists the profiles it uses; every plan has exactly one.
+
+| Profile | Evidence | Shared files that keep the work consistent |
+|---------|----------|------------------------------------------|
+| `code` | A command and its real output: tests, build, lint | — |
+| `writing` | Objective checks (length, structure, required and forbidden terms, links) plus a rubric where every score cites a quotation | `STYLE.md`, `GLOSSARY.md`, `CONTINUITY.md` |
+| `research` | Every factual claim cites a source that supports it | `SOURCES.md` |
+| `data` | Every reported number is reproduced by re-running the pipeline from raw data | `DATA_DICTIONARY.md` |
+| `design` | Format, size, token and contrast checks, plus a rubric on rendered output | `DESIGN_TOKENS.json`, `ASSETS.md` |
+
+**Who decides.** The chat proposes the profiles from `SPEC.md`; you confirm them. This happens in
+the setup if `SPEC.md` exists, otherwise inside `/new-project` right after `SPEC.md` is written,
+before the roadmap. `/new-milestone` proposes new ones when a milestone needs them, and
+`/gsd-hyb profile` changes them at any time. The planner never invents a profile: it picks one per
+plan from the allowed list.
+
+**Config.** `project.profiles=code,writing` (allowed) and `project.profile=code` (default for a
+plan without `profile:`). `auto` means "not chosen yet": Claude roles stop before spending tokens,
+and Gemini agents return `blocked`, until it is set. A config from gsd-hyb 1.0, with no profile
+keys, works as `code`.
+
+**Mixed projects.** A phase may contain plans of different profiles, e.g. a text adventure game:
+engine plans on `code`, scene plans on `writing`. The verifier applies each plan's own profile.
+
+**How agents get it.** Each GSD agent file has a fixed block that tells the agent to read its role's
+section of `.agents/gsd-hyb/profiles/<profile>.md` at run time (the executor uses its plan's
+`profile:`, the verifier the profiles of the phase's plans, the planner all allowed profiles). For
+Claude roles, `claude-run` resolves the profile itself and adds only the needed sections to the
+prompt. Changing a profile needs no `apply`.
+
+**Your own profile.** Copy a built-in profile to `.agents/gsd-hyb/profiles/<name>.md`, keep the
+role sections (`## researcher`, `## planner`, `## executor`, `## verifier`, `## debugger`,
+`## escalation`) and add `<name>` to `project.profiles`. `apply` refreshes the built-in files and
+keeps yours.
+
+---
+
 ## What the setup asks
 
 `/gsd-hyb` with no argument runs a guided setup. It asks one question per message, in your
@@ -168,6 +210,8 @@ language:
    - `overwrite` to replace GSD files. Overwritten files are saved to
      `.gsd-hyb/install-backup-<time>/`, and `.gsd/` (your project state) is never overwritten.
 3. **Existing config:** re-apply it (for example after GSD `/update`), change some roles, or start over.
+   **Profiles:** proposed from your `SPEC.md` and confirmed by you (see [Profiles](#profiles)). With no
+   SPEC yet, `/new-project` asks right after writing it.
 4. **Proposal:** preset C, or B, A, or role-by-role customization.
 5. **Role wizard:** for each role, the engine and model, then the effort for Claude roles.
 6. **Code-writing Claude roles** (executor, debugger, escalation): an explicit warning, then the
@@ -205,6 +249,7 @@ Tips:
 | `/gsd-hyb` | Guided setup (see above). |
 | `/gsd-hyb status` | Routing table, billing, recommended chat model. |
 | `/gsd-hyb verify` | Checks that every patch is in place; offers `apply` if not (for example after GSD `/update`). |
+| `/gsd-hyb profile` | Shows the project's profiles, proposes changes from `SPEC.md`, and sets them after you confirm. |
 | `/gsd-hyb sync` | Brings `.gsd/` artifacts that subagents wrote in their worktrees into the project. |
 | `/gsd-hyb cleanup` | Dry run first, then removes the subagent worktrees that hold nothing new, and commits leftover GSD phase files. |
 | `/gsd-hyb restore` | Undoes the last apply; `restore --all` goes back to the original GSD files. |
@@ -224,7 +269,8 @@ levels and banners.
 | Where | Patch |
 |-------|-------|
 | `.agent/workflows/{plan,research-phase,map,execute,verify,debug}.md` | Notice under the frontmatter, plus a routing block before each delegation step |
-| `.agents/agents/gsd-*.md` | `model:` set to the chosen alias; a guard block in agents routed to Claude, so they refuse to run as native subagents |
+| `.agents/agents/gsd-*.md` | `model:` set to the chosen alias; a profile block (see [Profiles](#profiles)); a guard block in agents routed to Claude, so they refuse to run as native subagents |
+| `.agent/workflows/{new-project,new-milestone}.md` | A step that proposes the project's profiles (after SPEC.md) or new ones for a milestone |
 | `.agents/rules/gsd-hybrid.md` | Always-on rule: routing table, launch protocol, mandatory delegation, waves, escalation criteria, cleanup |
 | `.agents/agents/gsd-hyb-escalation.md` | Gemini escalation agent (only when escalation runs on Gemini) |
 | `PROJECT_RULES.md`, `.gemini/GEMINI.md` | A short section and a pointer to the rule |
@@ -377,10 +423,11 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `status` | Routing table |
 | `restore [--all \| --id <backup>]` | Undo an apply |
 | `sync` | Bring `.gsd/` artifacts back from subagent worktrees |
+| `lint-artifacts --phase N` | Check that the phase's plans and reports carry a valid `profile:` (run at the end of each wave and after each `claude-run`) |
 | `cleanup [--dry-run]` | Sync, remove worktrees that hold nothing new, commit leftover phase artifacts |
 | `claude-run --role <role> [--phase N] [--plan P] [--mode research\|map\|standard\|gaps] [--debug-state F]` | Run a Claude role (called by the workflows) |
 
-Main config keys: `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
+Main config keys: `project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
 `chat.recommended`, `gemini.alias.{flash,pro,inherit}`, `claude.billing`,
 `claude.max_budget_usd`, `gemini.billing`, `claude.permission.readonly`,
 `claude.permission.code`. Roles: `researcher planner executor verifier debugger escalation`.
@@ -438,6 +485,7 @@ gsd-hyb/
     ├── patches.txt       # manifest: which block goes where
     ├── blocks/           # templates inserted into GSD files ({{PLACEHOLDERS}} filled from the config)
     ├── prompts/          # prompts for claude -p roles (_common.md + one per role)
+    ├── profiles/         # code, writing, research, data, design: per-role rules and evidence
     └── presets/          # A.conf, B.conf, C.conf (default)
 ```
 
@@ -456,7 +504,9 @@ bash tests/parity.sh --gsd ../path/to/gsd  # or uses a local GSD checkout
 It runs the same commands with both scripts on two copies of a project (config, apply, re-apply,
 verify, status, restore, invalid input, a GSD tree with a missing anchor) and compares exit codes,
 output and every project file. `detect`, `install`, `sync`, `cleanup` and `claude-run` are not
-covered: they need the network, Antigravity worktrees or model calls.
+covered: they need the network, Antigravity worktrees or model calls. `claude-run` is covered
+up to the model call: with `GSD_HYB_DRY_RUN=1` it validates its arguments and the profiles, prints
+the prompt it would send and exits.
 
 ---
 

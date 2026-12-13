@@ -33,6 +33,16 @@ it never replaces the models above. Roles marked "inherit" use whatever model th
    first, then launch the debugger with it.
 6. If a subagent's artifact is missing from this workspace, run `gsd-hyb sync` (see below).
 
+## Profiles
+
+Each kind of work (code, writing, research, data, design) has a profile in
+`.agents/gsd-hyb/profiles/` that says how it is done and what counts as evidence. The allowed
+profiles and the default are `project.profiles` and `project.profile` in `.agents/gsd-hyb/config`.
+Every plan has exactly one profile (`profile:` in its frontmatter); a phase may mix plans of
+different profiles. Subagents read their profile themselves: never paste profile text into an
+invocation. If `project.profile` is `auto`, the profiles are not chosen yet: run the
+`/gsd-hyb profile` step before `/plan`.
+
 ## Workflow rules
 
 - **Waves:** never stop between plans or waves; continue while any `*-PLAN.md` lacks its

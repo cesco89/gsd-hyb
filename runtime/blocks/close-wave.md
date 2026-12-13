@@ -4,3 +4,6 @@
 > project's copy, which is backed up first).
 > Then commit them, as separate commands: `git add .gsd/phases/{N}/` and
 > `git commit -m "docs(phase-{N}): wave {W} summaries"` (skip the commit if nothing is staged).
+> Finally run `{{PS}} lint-artifacts --phase {N}` (Bash: `{{SH}} lint-artifacts --phase {N}`). If
+> it reports problems, show them to the user in one line each and continue: they do not stop
+> the workflow.

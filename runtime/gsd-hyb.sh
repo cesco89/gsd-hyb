@@ -4,6 +4,7 @@
 # Run from the project root:
 #   gsd-hyb.sh detect [--remote]                  environment, plans, keys (presence only), GSD state
 #   gsd-hyb.sh check-anchors [--dir <path>]       check that every patches.txt anchor exists in a GSD tree
+#   gsd-hyb.sh lint-artifacts --phase <N>         check the profile of a phase's plans and reports
 #   gsd-hyb.sh install [--mode fresh|missing|overwrite]   clone GSD from GitHub into the project
 #   gsd-hyb.sh init-config --preset A|B|C [--force]       write .agents/gsd-hyb/config
 #   gsd-hyb.sh set key=value [key=value ...]              change config values (validated)
@@ -62,6 +63,81 @@ get_c() {  # get_c <key> [conf file]
 
 in_list() { case " $2 " in *" $1 "*) return 0;; esac; return 1; }
 
+# ------------------------------------------------------------------ profiles
+PROFILE_RX='^[a-z][a-z0-9-]*$'
+BOM="$(printf '\357\273\277')"
+
+has_key() { [ -f "${2:-$CONF}" ] && awk -v k="$1" '{ sub(/\r$/, "") } /^[ \t]*#/ || !/=/ { next }
+  { i = index($0, "="); key = substr($0, 1, i-1); gsub(/^[ \t]+|[ \t]+$/, "", key); if (key == k) f = 1 } END { exit !f }' "${2:-$CONF}"; }
+# default profile; a config without the key (gsd-hyb 1.0) means code
+prof_default() { local p; p="$(get_c project.profile "${1:-$CONF}")"; [ -n "$p" ] || p=code; printf '%s' "$p"; }
+# allowed profiles, space-separated; empty list = the default (unless it is auto)
+prof_allowed() {
+  local l d; l="$(get_c project.profiles "${1:-$CONF}" | tr ',' ' ')"; l="$(printf '%s' "$l" | awk '{ $1 = $1; print }')"
+  if [ -z "$l" ]; then d="$(prof_default "${1:-$CONF}")"; [ "$d" = auto ] || l="$d"; fi
+  printf '%s' "$l"
+}
+prof_file() {  # path of a profile file (project copy first), empty when missing
+  if [ -f "$HYB_DIR/profiles/$1.md" ]; then printf '%s' "$HYB_DIR/profiles/$1.md"
+  elif [ -f "$RUNTIME_DIR/profiles/$1.md" ]; then printf '%s' "$RUNTIME_DIR/profiles/$1.md"; fi
+}
+builtin_profiles() { (cd "$RUNTIME_DIR/profiles" 2>/dev/null && ls -1 *.md 2>/dev/null | sed 's/\.md$//' | LC_ALL=C sort | paste -sd, - | sed 's/,/, /g'); }
+commas() { printf '%s' "$1" | sed 's/ /, /g'; }
+# front_value <file> <key>: value of key in the file's YAML frontmatter (quotes removed), empty when absent
+front_value() {
+  [ -f "$1" ] || return 0
+  LC_ALL=C awk -v K="$2" -v BOM="$BOM" '{ if (NR == 1 && index($0, BOM) == 1) $0 = substr($0, 4); sub(/\r$/, "") }
+    NR == 1 { if ($0 != "---") exit; next }
+    $0 == "---" { exit }
+    index($0, K ":") == 1 { v = substr($0, length(K) + 2); gsub(/["\047]/, "", v); gsub(/^[ \t]+|[ \t]+$/, "", v); print v; exit }' "$1"
+}
+# profile_section <profile> <role>: the text under "## <role>" of the profile file, blank lines trimmed
+profile_section() {
+  LC_ALL=C awk -v H="## $2" -v BOM="$BOM" '{ if (NR == 1 && index($0, BOM) == 1) $0 = substr($0, 4); sub(/\r$/, "") }
+    f && /^## / { exit } f { L[++n] = $0 } $0 == H { f = 1 }
+    END { s = 1; while (s <= n && L[s] ~ /^[ \t]*$/) s++; e = n; while (e >= s && L[e] ~ /^[ \t]*$/) e--
+          for (i = s; i <= e; i++) print L[i] }' "$(prof_file "$1")"
+}
+phase_files() {  # phase_files <phase> <suffix pattern>: matching files of the phase, byte order
+  [ -d "$ROOT/.gsd/phases/$1" ] || return 0
+  (cd "$ROOT/.gsd/phases/$1" && ls -1 2>/dev/null | grep -E -e "$2" | LC_ALL=C sort)
+}
+# run_profiles <role> <phase> <plan>: profiles for a claude-run, space-separated; prints the reason and returns 1 on error
+run_profiles() {
+  local role="$1" phase="$2" plan="$3" d allowed p f list=""
+  d="$(prof_default)"; allowed="$(prof_allowed)"
+  case "$role" in
+    planner) list="$allowed"; [ "$d" = auto ] && list=auto ;;
+    executor) p="$(front_value "$ROOT/$plan" profile)"; [ -n "$p" ] || p="$d"; list="$p" ;;
+    verifier)
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        p="$(front_value "$ROOT/.gsd/phases/$phase/$f" profile)"; [ -n "$p" ] || p="$d"
+        in_list "$p" "$list" || list="${list:+$list }$p"
+      done <<EOF
+$(phase_files "$phase" '-PLAN\.md$')
+EOF
+      [ -n "$list" ] || list="$d" ;;
+    *) list="$d" ;;
+  esac
+  for p in $list; do
+    if [ "$p" = auto ]; then echo "project profile not set (project.profile=auto): run /gsd-hyb profile first"; return 1; fi
+    in_list "$p" "$allowed" || { echo "profile '$p' is not in project.profiles ($(commas "$allowed"))"; return 1; }
+    [ -n "$(prof_file "$p")" ] || { echo "profile file not found: .agents/gsd-hyb/profiles/$p.md"; return 1; }
+  done
+  printf '%s' "$list"
+}
+profile_prompt() {  # profile_prompt <role> <profiles...>: text appended to a claude-run prompt
+  local role="$1" p; shift
+  printf '\n\n## Profiles (gsd-hyb)\n\nThe GSD-HYB profile block of the agent file is already resolved: the sections below are the\nprofile rules for this task. On what counts as evidence or as done, they win over generic rules.\nWrite `profile: <name>` in the frontmatter of every `.gsd/` file you create.\n'
+  if [ "$role" = planner ]; then
+    printf '\nAllowed profiles: %s. Default for a plan without `profile:`: %s. Give every plan exactly one\n`profile:` in its frontmatter; split work that needs two profiles into two plans.\n' "$(commas "$(prof_allowed)")" "$(prof_default)"
+  fi
+  for p in "$@"; do
+    printf '\n### Profile `%s`, section `%s`\n\n%s\n' "$p" "$role" "$(profile_section "$p" "$role")"
+  done
+}
+
 check_conf() {  # check_conf <file> -> prints errors
   local f="$1" r e m x
   for r in $ROLES; do
@@ -80,6 +156,14 @@ check_conf() {  # check_conf <file> -> prints errors
   for x in claude.permission.readonly claude.permission.code; do
     in_list "$(get_c "$x" "$f")" "acceptEdits auto bypassPermissions" || echo "$x must be acceptEdits|auto|bypassPermissions"
   done
+  local d p allowed
+  d="$(prof_default "$f")"; allowed="$(prof_allowed "$f")"
+  [ "$d" = auto ] || printf '%s' "$d" | grep -Eq "$PROFILE_RX" || echo "project.profile must be auto or a profile name (got '$d')"
+  for p in $allowed; do
+    if ! printf '%s' "$p" | grep -Eq "$PROFILE_RX"; then echo "project.profiles: '$p' is not a valid profile name"
+    elif [ -z "$(prof_file "$p")" ]; then echo "project.profiles: no profile '$p' (built-in: $(builtin_profiles); a custom one goes in .agents/gsd-hyb/profiles/$p.md)"; fi
+  done
+  if [ "$d" != auto ] && ! in_list "$d" "$allowed"; then echo "project.profile '$d' must be one of project.profiles ($(commas "$allowed"))"; fi
 }
 
 claude_name() {
@@ -270,6 +354,8 @@ copy_runtime() {
     [ -e "$src/$item" ] || continue
     rm -rf "${dst:?}/$item"; cp -R "$src/$item" "$dst/$item"
   done
+  # profiles: refresh the built-in files, keep the user's own profiles in the same folder
+  if [ -d "$src/profiles" ]; then mkdir -p "$dst/profiles"; cp "$src/profiles/"*.md "$dst/profiles/"; fi
 }
 
 run_validators() {
@@ -370,7 +456,8 @@ cmd_verify() {
 cmd_status() {
   [ -f "$CONF" ] || fail "no config"
   echo "preset: $(get_c preset)   claude.billing: $(get_c claude.billing)   gemini.billing: $(get_c gemini.billing)"
-  echo "recommended chat model: $(get_c chat.recommended)"; table; echo
+  echo "recommended chat model: $(get_c chat.recommended)"
+  echo "profiles: $(commas "$(prof_allowed)")   default: $(prof_default)"; table; echo
 }
 
 cmd_restore() {
@@ -687,18 +774,29 @@ cmd_claude_run() {
   phase="$(opt phase "$@")"; plan="$(opt plan "$@")"; dbg="$(opt debug-state "$@")"; mode="$(opt mode "$@")"
   if [ -z "$mode" ]; then [ "$role" = researcher ] && mode=research; [ "$role" = planner ] && mode=standard; fi
   check_run_args "$role" "$mode" "$phase" "$plan" "$@"
+  local profs
+  profs="$(run_profiles "$role" "$phase" "$plan")" || { echo "status: error"; echo "error: $profs"; exit 1; }
   [ -n "$dbg" ] || dbg=".gsd/DEBUG.md"
-  prompt="$(slurp "$RUNTIME_DIR/prompts/_common.md")$(slurp "$RUNTIME_DIR/prompts/$role.md")"
+  # build the prompt in a file: command substitution would drop the newlines between the parts
+  pf="$(mktemp)"; out="$(mktemp)"; err="$(mktemp)"
+  { slurp "$RUNTIME_DIR/prompts/_common.md"; slurp "$RUNTIME_DIR/prompts/$role.md"; } > "$out"
+  # shellcheck disable=SC2086
+  profile_prompt "$role" $profs >> "$out"
+  prompt="$(cat "$out"; printf x)"; prompt="${prompt%x}"
   prompt="${prompt//"{{PHASE}}"/$phase}"; prompt="${prompt//"{{PLAN}}"/$plan}"
   prompt="${prompt//"{{MODE}}"/$mode}"; prompt="${prompt//"{{DEBUG_STATE}}"/$dbg}"
-  pf="$(mktemp)"; out="$(mktemp)"; err="$(mktemp)"; printf '%s' "$prompt" > "$pf"
+  printf '%s' "$prompt" > "$pf"; : > "$out"
+  if [ -n "${GSD_HYB_DRY_RUN:-}" ]; then
+    echo "gsd-hyb > dry run role=$role model=$model effort=$effort permission=$perm profile=$(printf '%s' "$profs" | tr ' ' ',')"
+    echo "----"; cat "$pf"; rm -f "$pf" "$out" "$err"; exit 0
+  fi
   set -- -p --model "$model" --effort "$effort" --output-format json --permission-mode "$perm" --no-session-persistence
   billing=subscription; [ "$billing_mode" = api ] && billing=api
   if [ "$billing" = api ] && [ -z "${GSD_HYB_ANTHROPIC_API_KEY:-}" ]; then
     echo "status: error"; echo "error: claude.billing=api but GSD_HYB_ANTHROPIC_API_KEY is not set (rerun /gsd-hyb for setup help)"; exit 1; fi
   limit_rx='(usage|session|weekly|5-hour)[^.]{0,20}limit|limit[^.]{0,20}(reached|exceeded)|hit your limit|quota|(^|[^0-9])429([^0-9]|$)'
   started="$(date +%s)"
-  echo "gsd-hyb > claude-run role=$role model=$model effort=$effort permission=$perm billing=$billing"
+  echo "gsd-hyb > claude-run role=$role model=$model effort=$effort permission=$perm billing=$billing profile=$(printf '%s' "$profs" | tr ' ' ',')"
   if [ "$billing" = api ] && [ -n "$budget" ]; then claude_once api "$pf" "$out" "$err" "$@" --max-budget-usd "$budget"; else claude_once "$billing" "$pf" "$out" "$err" "$@"; fi
   code=$?
   parsed="$(claude_json "$out")"
@@ -748,9 +846,54 @@ cmd_claude_run() {
     if [ "$role" = planner ]; then c="$(save_gsd_artifacts "$msg" 0 ".gsd/phases/$phase" .gsd/STATE.md)"
     else c="$(save_gsd_artifacts "$msg" 0 ".gsd/phases/$phase")"; fi
     [ -n "$c" ] && echo "gsd-hyb > $c"
+    lint_phase "$phase" | sed 's/^/gsd-hyb > /'
   fi
   echo "----"
   printf '%s\n' "$result"
+}
+
+# ------------------------------------------------------------------ lint
+
+# lint_phase <phase>: check the profile frontmatter of the phase's plans and reports; prints a
+# report and returns 1 when there are problems
+lint_phase() {
+  local phase="$1" d allowed f p n=0 probs="" legacy=0 rel
+  d="$(prof_default)"; allowed="$(prof_allowed)"
+  has_key project.profile || legacy=1   # gsd-hyb 1.0 config: reports may predate profiles
+  add_p() { probs="${probs}$1
+"; }
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n=$((n + 1)); rel=".gsd/phases/$phase/$f"
+    p="$(front_value "$ROOT/$rel" profile)"
+    if [ -z "$p" ]; then
+      case "$f" in
+        *-PLAN.md) [ "$d" = auto ] && add_p "$rel: no profile: and project.profile is auto" ;;
+        *) [ $legacy -eq 1 ] || add_p "$rel: does not declare the profile it applied (profile: in the frontmatter)" ;;
+      esac
+    elif ! in_list "$p" "$allowed"; then add_p "$rel: profile '$p' is not in project.profiles ($(commas "$allowed"))"
+    elif [ -z "$(prof_file "$p")" ]; then add_p "$rel: profile file not found: .agents/gsd-hyb/profiles/$p.md"; fi
+  done <<EOF
+$(phase_files "$phase" '(-PLAN|-SUMMARY|^VERIFICATION)\.md$')
+EOF
+  if [ -z "$probs" ]; then echo "lint: ok ($n files)"; return 0; fi
+  echo "lint: $(printf '%s' "$probs" | grep -c .) problem(s) in $n files"
+  printf '%s' "$probs" | sed 's/^/  - /'
+  return 1
+}
+
+cmd_lint_artifacts() {
+  local phase="" usage="usage: lint-artifacts --phase <N>"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --phase) { [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; } || fail "$usage"; phase="$2"; shift 2 ;;
+      *) fail "$usage" ;;
+    esac
+  done
+  printf '%s' "$phase" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || fail "$usage"
+  [ -f "$CONF" ] || fail "no config"
+  [ -d "$ROOT/.gsd/phases/$phase" ] || fail "phase directory not found: .gsd/phases/$phase"
+  lint_phase "$phase" || exit 1
 }
 
 # ------------------------------------------------------------------ anchors
@@ -871,6 +1014,7 @@ for g in d["command"]["data"]["groups"]:
   else echo "agy.cli: missing (quota check unavailable)"; fi
   if [ -f "$CONF" ]; then
     echo "hyb.config: present (preset $(get_c preset))"
+    echo "hyb.profile: $(prof_default) (allowed: $(commas "$(prof_allowed)"))"
     build_plan
     if [ -s "$STAGE/errors" ]; then echo "hyb.applied: no (patch errors)"
     else p="$(changed_paths | grep -c .)"; if [ "$p" -eq 0 ]; then echo "hyb.applied: yes"; else echo "hyb.applied: no ($p file(s) differ from the config)"; fi; fi
@@ -916,6 +1060,7 @@ EOF
 case "$CMD" in
   detect) cmd_detect "$@" ;;
   check-anchors) cmd_check_anchors "$@" ;;
+  lint-artifacts) cmd_lint_artifacts "$@" ;;
   install) cmd_install "$@" ;;
   init-config) cmd_init_config "$@" ;;
   set) cmd_set "$@" ;;
@@ -926,5 +1071,5 @@ case "$CMD" in
   sync) cmd_sync ;;
   cleanup) cmd_cleanup "$@" ;;
   claude-run) cmd_claude_run "$@" ;;
-  *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

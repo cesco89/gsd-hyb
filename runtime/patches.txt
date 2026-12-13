@@ -47,12 +47,21 @@ block|.agent/workflows/debug.md|## 7. Handle 3-Strike Rule|route-escalation|esca
 # --- phase closure
 block|.agent/workflows/execute.md|## 10. Offer Next Steps|phase-close|phase-close.md|||
 
-# --- native subagents: model alias (Gemini roles) and guardrail (Claude roles)
+# --- profiles: setup in /new-project and /new-milestone
+block|.agent/workflows/new-project.md|## Phase 5: Research Decision|profile-setup|profile-setup.md|||
+block|.agent/workflows/new-milestone.md|## 3. Generate Phase Breakdown|profile-milestone|profile-milestone.md|||
+
+# --- native subagents: model alias (Gemini roles), profile block, guardrail (Claude roles)
 model|.agents/agents/gsd-researcher.md|researcher
 model|.agents/agents/gsd-planner.md|planner
 model|.agents/agents/gsd-executor.md|executor
 model|.agents/agents/gsd-verifier.md|verifier
 model|.agents/agents/gsd-debugger.md|debugger
+block|.agents/agents/gsd-researcher.md|# System Prompt|profile|profile.md|researcher||
+block|.agents/agents/gsd-planner.md|# System Prompt|profile|profile.md|planner||
+block|.agents/agents/gsd-executor.md|# System Prompt|profile|profile.md|executor||
+block|.agents/agents/gsd-verifier.md|# System Prompt|profile|profile.md|verifier||
+block|.agents/agents/gsd-debugger.md|# System Prompt|profile|profile.md|debugger||
 block|.agents/agents/gsd-researcher.md|# System Prompt|guard|guard.{engine}.md|researcher||
 block|.agents/agents/gsd-planner.md|# System Prompt|guard|guard.{engine}.md|planner||
 block|.agents/agents/gsd-executor.md|# System Prompt|guard|guard.{engine}.md|executor||

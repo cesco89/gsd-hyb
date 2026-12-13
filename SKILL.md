@@ -5,9 +5,11 @@ description: >-
   lacks it, then configures hybrid model orchestration: per-role model and thinking level
   (research, planning, execution, verification, debugging, escalation) across Gemini native
   subagents and Claude via `claude -p`, billing (subscription / API / fallback), backups,
-  and subagent-worktree cleanup. Default is the token-optimized preset C. Use when the user
-  runs /gsd-hyb, asks to set up or change GSD models, install GSD, or clean GSD worktrees.
-  Subcommands: /gsd-hyb status | verify | cleanup | sync | restore.
+  work profiles (code, writing, research, data, design) that tell every role how that kind of
+  work is done and checked, and subagent-worktree cleanup. Default is the token-optimized preset
+  C. Use when the user runs /gsd-hyb, asks to set up or change GSD models or profiles, install
+  GSD, or clean GSD worktrees.
+  Subcommands: /gsd-hyb status | verify | profile | cleanup | sync | restore.
 ---
 
 # /gsd-hyb
@@ -56,6 +58,7 @@ If the user typed `/gsd-hyb <sub>`, run it directly and report, without the wiza
 |-----|---------|-------|
 | `status` | `HYB status` | Role table and billing. |
 | `verify` | `HYB verify` | If patches are missing (e.g. after GSD `/update`), offer `HYB apply`. |
+| `profile` | see "Choosing profiles" below | Shows the current profiles, proposes new ones from SPEC.md, confirms, then `HYB set`. No `apply` needed: agents read the profiles at run time. |
 | `cleanup` | `HYB cleanup --dry-run`, then `HYB cleanup` after the user confirms | Runs `sync` first, then removes only subagent worktrees that are merged and whose every changed file exists identically in the project (Antigravity copies the project's uncommitted files into each worktree; those do not block). Lists kept ones with the reason. Finally commits GSD files left uncommitted under `.gsd/phases/` (plans, summaries, reports), committing only those paths. |
 | `sync` | `HYB sync` | Brings `.gsd/` artifacts written by subagents into the project: missing files are copied; a newer rewrite replaces the project's copy after a backup in `.gsd-hyb/sync-backup/`; when the project's copy is newer it reports a conflict and changes nothing. |
 | `restore` | `HYB restore` (last apply) or `HYB restore --all` (back to pre-gsd-hyb files) | Confirm first. The config in `.agents/gsd-hyb/` is kept. |
@@ -105,6 +108,32 @@ If `hyb.config: present`, run `HYB status`, show the table and ask:
 1. Re-apply the current config (recommended after GSD `/update`, which drops the patches);
 2. Change some roles (go to step 5 with current values as defaults);
 3. Start again from a preset (step 4).
+
+A config without `project.profile` (written by gsd-hyb 1.0) works as `code`. With option 1 or 2,
+also offer step 3b so the project gets explicit profiles.
+
+### 3b. Profiles
+
+A profile tells every role how one kind of work is done and what counts as evidence for it.
+Built-in: `code` (tests and commands), `writing` (objective checks plus a rubric scored with
+quotations; STYLE.md, GLOSSARY.md, CONTINUITY.md), `research` (every claim sourced in
+SOURCES.md), `data` (numbers reproduced from raw data), `design` (files checked against
+DESIGN_TOKENS.json and ASSETS.md). A project may use several; each plan has exactly one.
+
+Follow "Choosing profiles" below. When there is no SPEC.md yet, keep `project.profile=auto` and tell the
+user that `/new-project` will ask for the profiles right after writing SPEC.md.
+
+### Choosing profiles (setup step 3b and `/gsd-hyb profile`)
+
+1. Read `.gsd/SPEC.md` (only if its status is FINALIZED) and `.gsd/ARCHITECTURE.md` if present,
+   plus the current `project.profiles` and `project.profile` (`HYB status` shows them).
+2. Propose, in one message: the profiles the project needs, each with one line of reasons citing
+   SPEC.md, and the default profile (the one most phases will use). Mixed projects are normal,
+   e.g. a text adventure game is `code` + `writing` (+ `design`).
+3. On confirmation run `HYB set project.profiles=<p1,p2> project.profile=<default>`
+   (comma-separated, no spaces). A custom profile is a file
+   `.agents/gsd-hyb/profiles/<name>.md` with the same sections as the built-in ones: offer to
+   write it when no built-in profile fits.
 
 ### 4. Proposal: preset C (default)
 
@@ -210,7 +239,9 @@ explicitly for native subagents. Check the quota or billing page after the first
 Show the final table (role, engine, model label, thinking, permission for Claude roles),
 billing per provider, the recommended chat model, and what will change:
 - workflow patches in `.agent/workflows/` (plan, research-phase, map, execute, verify, debug);
-- `model:` lines in `.agents/agents/gsd-*.md` and a guard in agents routed to Claude;
+- `model:` lines in `.agents/agents/gsd-*.md`, a profile block in each of them, and a guard in
+  agents routed to Claude;
+- a profile step in `/new-project` (after SPEC.md) and `/new-milestone`;
 - rule `.agents/rules/gsd-hybrid.md` (always on), `PROJECT_RULES.md` section, `.gemini/GEMINI.md` pointer, and `.gsd-hyb/` added to `.gitignore`;
 - `.agents/agents/gsd-hyb-escalation.md`, only when escalation runs on Gemini.
 Backups go to `.gsd-hyb/backups/`. Ask for confirmation.
@@ -219,7 +250,7 @@ Backups go to `.gsd-hyb/backups/`. Ask for confirmation.
 
 1. Config: `HYB init-config --preset <A|B|C>` (add `--force` if a config exists and the
    user chose to start again), then one `HYB set key=value ...` with every value that differs
-   from the preset (engines, models, efforts, billing, cap, permissions; e.g.
+   from the preset (profiles, engines, models, efforts, billing, cap, permissions; e.g.
    `chat.recommended="Gemini 4 Neon (Medium)"` when roles use `inherit` with Neon).
    `set` validates everything (e.g. rejects full Gemini model ids) and changes nothing on error.
 2. `HYB apply`: backup → patch → verify → GSD validators; it restores automatically on failure.
@@ -238,6 +269,9 @@ Tell the user:
 - **How runs look:** before every subagent the chat prints one line
   `▶ <role> → <model label>` and launches the subagent in the same response; Claude roles print
   their real model, duration and cost when they finish (`.gsd-hyb/claude-runs.log`).
+- **Profiles:** which ones are set (or that `/new-project` will ask), and that each plan carries
+  its own `profile:`. At the end of each wave `lint-artifacts` reports plans or reports with a
+  missing or unknown profile.
 - **Cycle:** `/plan N` → `/execute N`. `/execute` already verifies the phase at its end, so
   `/verify N` is only needed to re-check later (it costs another verifier run).
 - **Phase close:** after a verified phase merges, `cleanup` removes the merged subagent

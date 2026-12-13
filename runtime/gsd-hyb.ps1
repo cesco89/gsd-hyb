@@ -4,6 +4,7 @@ gsd-hyb - hybrid model orchestration for GSD (Get Shit Done for Antigravity).
 Run from the project root:
   gsd-hyb.ps1 detect [--remote]              environment, plans, keys (presence only), GSD state
   gsd-hyb.ps1 check-anchors [--dir <path>]   check that every patches.txt anchor exists in a GSD tree
+  gsd-hyb.ps1 lint-artifacts --phase <N>     check the profile of a phase's plans and reports
   gsd-hyb.ps1 install [--mode fresh|missing|overwrite]   clone GSD from GitHub into the project
   gsd-hyb.ps1 init-config --preset A|B|C [--force]       write .agents/gsd-hyb/config
   gsd-hyb.ps1 set key=value [key=value ...]               change config values (validated)
@@ -91,6 +92,151 @@ function Read-Conf([string]$path) {
 
 function Get-C($conf, [string]$key) { if ($conf.Contains($key)) { return [string]$conf[$key] } return "" }
 
+# ------------------------------------------------------------------ profiles
+
+$ProfileRx = '^[a-z][a-z0-9-]*$'
+
+# default profile; a config without the key (gsd-hyb 1.0) means code
+function Get-ProfDefault($conf) { $p = Get-C $conf "project.profile"; if ($p -eq "") { $p = "code" }; return $p }
+
+# allowed profiles; empty list = the default (unless it is auto)
+function Get-ProfAllowed($conf) {
+    $l = @((Get-C $conf "project.profiles") -split '[,\s]+' | Where-Object { $_ -ne "" })
+    if ($l.Count -eq 0) { $d = Get-ProfDefault $conf; if ($d -cne "auto") { $l = @($d) } }
+    return ,$l
+}
+
+function Join-Commas($list) { return (@($list) -join ", ") }
+
+# path of a profile file (project copy first), empty when missing
+function Get-ProfFile([string]$name) {
+    foreach ($dir in @((Join-Path $HybDir "profiles"), (Join-Path $RuntimeDir "profiles"))) {
+        $p = Join-Path $dir "$name.md"
+        if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
+    }
+    return ""
+}
+
+function Get-BuiltinProfiles {
+    $d = Join-Path $RuntimeDir "profiles"
+    if (-not (Test-Path $d)) { return "" }
+    [string[]]$n = @(Get-ChildItem -File $d -Filter "*.md" | ForEach-Object { $_.BaseName })
+    [Array]::Sort($n, [StringComparer]::Ordinal)
+    return ($n -join ", ")
+}
+
+function Get-Lines([string]$path) {
+    return @(((Read-Text $path) -replace "`r`n", "`n") -split "`n")
+}
+
+# value of a key in a file's YAML frontmatter (quotes removed), empty when absent
+function Get-FrontValue([string]$path, [string]$key) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return "" }
+    $lines = Get-Lines $path
+    if ($lines[0] -cne "---") { return "" }
+    for ($i = 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -ceq "---") { return "" }
+        if ($lines[$i].StartsWith("${key}:", [StringComparison]::Ordinal)) {
+            return ($lines[$i].Substring($key.Length + 1) -replace "[`"']", "").Trim(" ", "`t")
+        }
+    }
+    return ""
+}
+
+# the text under "## <role>" of a profile file, blank lines trimmed
+function Get-ProfileSection([string]$prof, [string]$role) {
+    $lines = Get-Lines (Get-ProfFile $prof)
+    $out = @(); $in = $false
+    foreach ($l in $lines) {
+        if ($in -and $l.StartsWith("## ")) { break }
+        if ($in) { $out += $l }
+        if ($l -ceq "## $role") { $in = $true }
+    }
+    $s = 0; while ($s -lt $out.Count -and $out[$s] -match '^[ \t]*$') { $s++ }
+    $e = $out.Count - 1; while ($e -ge $s -and $out[$e] -match '^[ \t]*$') { $e-- }
+    if ($e -lt $s) { return "" }
+    return ($out[$s..$e] -join "`n")
+}
+
+# names of the phase's files matching a regex, byte order
+function Get-PhaseFiles([string]$phase, [string]$rx) {
+    $d = Join-Path $Root ".gsd/phases/$phase"
+    if (-not (Test-Path -LiteralPath $d -PathType Container)) { return ,@() }
+    [string[]]$n = @(Get-ChildItem -LiteralPath $d | ForEach-Object { $_.Name } | Where-Object { $_ -cmatch $rx })
+    [Array]::Sort($n, [StringComparer]::Ordinal)
+    return ,$n
+}
+
+# profiles for a claude-run: @{ list = names; error = reason or "" }
+function Resolve-RunProfiles($conf, [string]$role, [string]$phase, [string]$plan) {
+    $d = Get-ProfDefault $conf; $allowed = Get-ProfAllowed $conf
+    $list = @()
+    switch ($role) {
+        "planner" { $list = $allowed; if ($d -ceq "auto") { $list = @("auto") } }
+        "executor" { $p = Get-FrontValue (Join-Path $Root $plan) "profile"; if ($p -eq "") { $p = $d }; $list = @($p) }
+        "verifier" {
+            foreach ($f in (Get-PhaseFiles $phase '-PLAN\.md$')) {
+                $p = Get-FrontValue (Join-Path $Root ".gsd/phases/$phase/$f") "profile"; if ($p -eq "") { $p = $d }
+                if ($list -cnotcontains $p) { $list += $p }
+            }
+            if ($list.Count -eq 0) { $list = @($d) }
+        }
+        default { $list = @($d) }
+    }
+    foreach ($p in $list) {
+        if ($p -ceq "auto") { return @{ list = @(); error = "project profile not set (project.profile=auto): run /gsd-hyb profile first" } }
+        if ($allowed -cnotcontains $p) { return @{ list = @(); error = "profile '$p' is not in project.profiles ($(Join-Commas $allowed))" } }
+        if ((Get-ProfFile $p) -eq "") { return @{ list = @(); error = "profile file not found: .agents/gsd-hyb/profiles/$p.md" } }
+    }
+    return @{ list = @($list); error = "" }
+}
+
+# text appended to a claude-run prompt
+function Get-ProfilePrompt($conf, [string]$role, $list) {
+    $t = "`n`n## Profiles (gsd-hyb)`n`nThe GSD-HYB profile block of the agent file is already resolved: the sections below are the`n" +
+         "profile rules for this task. On what counts as evidence or as done, they win over generic rules.`n" +
+         "Write ``profile: <name>`` in the frontmatter of every ``.gsd/`` file you create.`n"
+    if ($role -eq "planner") {
+        $t += "`nAllowed profiles: $(Join-Commas (Get-ProfAllowed $conf)). Default for a plan without ``profile:``: $(Get-ProfDefault $conf). Give every plan exactly one`n" +
+              "``profile:`` in its frontmatter; split work that needs two profiles into two plans.`n"
+    }
+    foreach ($p in $list) { $t += "`n### Profile ``$p``, section ``$role```n`n$(Get-ProfileSection $p $role)`n" }
+    return $t
+}
+
+# check the profile frontmatter of a phase's plans and reports. Returns @{ lines; problems }
+function Get-LintReport($conf, [string]$phase) {
+    $d = Get-ProfDefault $conf; $allowed = Get-ProfAllowed $conf
+    $legacy = -not $conf.Contains("project.profile")   # gsd-hyb 1.0 config: reports may predate profiles
+    $probs = @(); $n = 0
+    foreach ($f in (Get-PhaseFiles $phase '(-PLAN|-SUMMARY|^VERIFICATION)\.md$')) {
+        $n++; $rel = ".gsd/phases/$phase/$f"
+        $p = Get-FrontValue (Join-Path $Root $rel) "profile"
+        if ($p -eq "") {
+            if ($f -clike "*-PLAN.md") { if ($d -ceq "auto") { $probs += "${rel}: no profile: and project.profile is auto" } }
+            elseif (-not $legacy) { $probs += "${rel}: does not declare the profile it applied (profile: in the frontmatter)" }
+        }
+        elseif ($allowed -cnotcontains $p) { $probs += "${rel}: profile '$p' is not in project.profiles ($(Join-Commas $allowed))" }
+        elseif ((Get-ProfFile $p) -eq "") { $probs += "${rel}: profile file not found: .agents/gsd-hyb/profiles/$p.md" }
+    }
+    if ($probs.Count -eq 0) { return @{ lines = @("lint: ok ($n files)"); problems = 0 } }
+    return @{ lines = @("lint: $($probs.Count) problem(s) in $n files") + @($probs | ForEach-Object { "  - $_" }); problems = $probs.Count }
+}
+
+function Invoke-LintArtifacts {
+    $usage = "usage: lint-artifacts --phase <N>"
+    $o = Get-Opts $Rest
+    $extra = @($o.Keys | Where-Object { $_ -ne "_" -and $_ -ne "phase" })
+    if ($o["_"].Count -gt 0 -or $extra.Count -gt 0 -or -not $o.ContainsKey("phase") -or $o["phase"] -is [bool]) { Fail $usage }
+    $phase = [string]$o["phase"]
+    if ($phase -notmatch '^[0-9]+(\.[0-9]+)?$') { Fail $usage }
+    if (-not (Test-Path $ConfPath)) { Fail "no config" }
+    if (-not (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$phase") -PathType Container)) { Fail "phase directory not found: .gsd/phases/$phase" }
+    $r = Get-LintReport (Read-Conf $ConfPath) $phase
+    foreach ($l in $r.lines) { Write-Host $l }
+    if ($r.problems -gt 0) { exit 1 }
+}
+
 function Test-Conf($conf) {
     $err = @()
     foreach ($r in $Roles) {
@@ -110,6 +256,13 @@ function Test-Conf($conf) {
     foreach ($k in @("claude.permission.readonly", "claude.permission.code")) {
         if (@("acceptEdits", "auto", "bypassPermissions") -notcontains (Get-C $conf $k)) { $err += "$k must be acceptEdits|auto|bypassPermissions" }
     }
+    $d = Get-ProfDefault $conf; $allowed = Get-ProfAllowed $conf
+    if ($d -cne "auto" -and $d -cnotmatch $ProfileRx) { $err += "project.profile must be auto or a profile name (got '$d')" }
+    foreach ($p in $allowed) {
+        if ($p -cnotmatch $ProfileRx) { $err += "project.profiles: '$p' is not a valid profile name" }
+        elseif ((Get-ProfFile $p) -eq "") { $err += "project.profiles: no profile '$p' (built-in: $(Get-BuiltinProfiles); a custom one goes in .agents/gsd-hyb/profiles/$p.md)" }
+    }
+    if ($d -cne "auto" -and $allowed -cnotcontains $d) { $err += "project.profile '$d' must be one of project.profiles ($(Join-Commas $allowed))" }
     return ,$err
 }
 
@@ -424,6 +577,7 @@ function Invoke-Detect {
     if (Test-Path $ConfPath) {
         $conf = Read-Conf $ConfPath
         Write-Host "hyb.config: present (preset $(Get-C $conf 'preset'))"
+        Write-Host "hyb.profile: $(Get-ProfDefault $conf) (allowed: $(Join-Commas (Get-ProfAllowed $conf)))"
         $plan = Get-Plan $conf
         $pending = 0
         foreach ($p in $plan.files.Keys) {
@@ -534,6 +688,13 @@ function Copy-Runtime {
             if (Test-Path $d) { Remove-Item -Recurse -Force $d }
             Copy-Item -Recurse -Force $s $d
         } else { New-Item -ItemType Directory -Force -Path $dst | Out-Null; Copy-Item -Force $s (Join-Path $dst $item) }
+    }
+    # profiles: refresh the built-in files, keep the user's own profiles in the same folder
+    $sp = Join-Path $src "profiles"
+    if (Test-Path $sp -PathType Container) {
+        $dp = Join-Path $dst "profiles"
+        New-Item -ItemType Directory -Force -Path $dp | Out-Null
+        foreach ($f in Get-ChildItem -File $sp -Filter "*.md") { Copy-Item -Force $f.FullName (Join-Path $dp $f.Name) }
     }
 }
 
@@ -666,6 +827,7 @@ function Invoke-Status {
     $conf = Read-Conf $ConfPath
     Write-Host "preset: $(Get-C $conf 'preset')   claude.billing: $(Get-C $conf 'claude.billing')   gemini.billing: $(Get-C $conf 'gemini.billing')"
     Write-Host "recommended chat model: $(Get-C $conf 'chat.recommended')"
+    Write-Host "profiles: $(Join-Commas (Get-ProfAllowed $conf))   default: $(Get-ProfDefault $conf)"
     Write-Host (Get-Table $conf)
 }
 
@@ -946,11 +1108,19 @@ function Invoke-ClaudeRun {
         Write-Host "usage: $usage"
         exit 1
     }
+    $profs = Resolve-RunProfiles $conf $role $phase $plan
+    if ($profs.error -ne "") { Write-Host "status: error"; Write-Host "error: $($profs.error)"; exit 1 }
+    $profList = ($profs.list -join ",")
     if ($dbg -eq "") { $dbg = ".gsd/DEBUG.md" }
 
     $vars = @{ PHASE = $phase; PLAN = $plan; MODE = $mode; DEBUG_STATE = $dbg }
     $prompt = (Read-Text (Join-Path $RuntimeDir "prompts/_common.md")) + (Read-Text (Join-Path $RuntimeDir "prompts/$role.md"))
+    $prompt += Get-ProfilePrompt $conf $role $profs.list
     foreach ($k in $vars.Keys) { $prompt = $prompt.Replace("{{" + $k + "}}", $vars[$k]) }
+    if ($env:GSD_HYB_DRY_RUN) {
+        Write-Host "gsd-hyb > dry run role=$role model=$model effort=$effort permission=$perm profile=$profList"
+        Write-Host "----"; Write-Host -NoNewline $prompt; exit 0
+    }
     $promptFile = [IO.Path]::GetTempFileName()
     Write-Text $promptFile $prompt
 
@@ -964,7 +1134,7 @@ function Invoke-ClaudeRun {
         Write-Host "status: error"; Write-Host "error: claude.billing=api but GSD_HYB_ANTHROPIC_API_KEY is not set (rerun /gsd-hyb for setup help)"; exit 1
     }
     $started = Get-Date
-    Write-Host "gsd-hyb > claude-run role=$role model=$model effort=$effort permission=$perm billing=$billing"
+    Write-Host "gsd-hyb > claude-run role=$role model=$model effort=$effort permission=$perm billing=$billing profile=$profList"
     $a = $cliArgs; if ($billing -eq "api" -and $budget) { $a += @("--max-budget-usd", $budget) }
     $r = Invoke-ClaudeOnce $exe.Source $a $promptFile $billing
     $j = $null; try { $j = $r.out | ConvertFrom-Json } catch { }
@@ -1029,6 +1199,7 @@ function Invoke-ClaudeRun {
         }
         $c = Save-GsdArtifacts $paths $msg
         if ($c) { Write-Host "gsd-hyb > $c" }
+        foreach ($l in (Get-LintReport $conf $phase).lines) { Write-Host "gsd-hyb > $l" }
     }
     Write-Host "----"
     Write-Host $result.Trim()
@@ -1039,6 +1210,7 @@ function Invoke-ClaudeRun {
 switch ($Command) {
     "detect" { Invoke-Detect }
     "check-anchors" { Invoke-CheckAnchors }
+    "lint-artifacts" { Invoke-LintArtifacts }
     "install" { Invoke-Install }
     "init-config" { Invoke-InitConfig }
     "set" { Invoke-Set }
@@ -1049,5 +1221,5 @@ switch ($Command) {
     "sync" { Invoke-Sync }
     "cleanup" { Invoke-Cleanup }
     "claude-run" { Invoke-ClaudeRun }
-    default { Get-Content $PSCommandPath -TotalCount 19 | Select-Object -Skip 1; exit 2 }
+    default { Get-Content $PSCommandPath -TotalCount 20 | Select-Object -Skip 1; exit 2 }
 }
