@@ -2,7 +2,8 @@
 gsd-hyb - hybrid model orchestration for GSD (Get Shit Done for Antigravity).
 
 Run from the project root:
-  gsd-hyb.ps1 detect                         environment, plans, keys (presence only), GSD state
+  gsd-hyb.ps1 detect [--remote]              environment, plans, keys (presence only), GSD state
+  gsd-hyb.ps1 check-anchors [--dir <path>]   check that every patches.txt anchor exists in a GSD tree
   gsd-hyb.ps1 install [--mode fresh|missing|overwrite]   clone GSD from GitHub into the project
   gsd-hyb.ps1 init-config --preset A|B|C [--force]       write .agents/gsd-hyb/config
   gsd-hyb.ps1 set key=value [key=value ...]               change config values (validated)
@@ -30,6 +31,7 @@ $HybDir = Join-Path $Root ".agents/gsd-hyb"
 $ConfPath = Join-Path $HybDir "config"
 $StateDir = Join-Path $Root ".gsd-hyb"
 $Upstream = "https://github.com/toonight/get-shit-done-for-antigravity.git"
+$UpstreamRaw = "https://raw.githubusercontent.com/toonight/get-shit-done-for-antigravity/main"
 $Roles = @("researcher", "planner", "executor", "verifier", "debugger", "escalation")
 $Agents = @{ researcher = "gsd-researcher"; planner = "gsd-planner"; executor = "gsd-executor";
              verifier = "gsd-verifier"; debugger = "gsd-debugger"; escalation = "gsd-hyb-escalation" }
@@ -264,7 +266,9 @@ function Get-Plan($conf) {
             } elseif ($kind -eq "model") {
                 $file = $f[1]; $role = $f[2]
                 $path = Join-Path $Root $file
-                if ($new.Contains($path)) { $text = $new[$path] } else { $text = Read-Text $path }
+                if ($new.Contains($path)) { $text = $new[$path] }
+                elseif (Test-Path -LiteralPath $path -PathType Leaf) { $text = Read-Text $path }
+                else { throw "missing file" }
                 $alias = Get-C $conf "$role.model"
                 if ((Get-C $conf "$role.engine") -ne "gemini") { $alias = "flash" }  # guarded; cheapest if misrouted
                 $new[$path] = Set-Model $text $file $alias
@@ -280,7 +284,11 @@ function Get-Plan($conf) {
                     $new[$path] = $null   # delete
                 }
             }
-        } catch { $errors += "$($f -join '|'): $($_.Exception.Message)" }
+        } catch {
+            # same labels as the bash edition: block|file|anchor, model|file, file|target
+            $label = "$($f[0])|$($f[1])"; if ($kind -eq "block") { $label += "|$($f[2])" }
+            $errors += "${label}: $($_.Exception.Message)"
+        }
     }
     return @{ files = $new; created = $created; errors = $errors }
 }
@@ -298,6 +306,63 @@ function Assert-Gsd {
     if ($missing) { Fail "GSD is not installed here (missing: $($missing -join ', ')). Run: install" }
 }
 
+# ------------------------------------------------------------------ anchors
+
+# GSD files touched by block and model patches, once each, in manifest order
+function Get-ManifestFiles {
+    $seen = @{}; $files = @()
+    foreach ($f in Get-Manifest) {
+        if (($f[0] -eq "block" -or $f[0] -eq "model") -and -not $seen.ContainsKey($f[1])) { $seen[$f[1]] = $true; $files += $f[1] }
+    }
+    return $files
+}
+
+# Check every anchor of patches.txt in a GSD tree. Returns @{ checks = N; problems = list }
+function Test-Anchors([string]$dir) {
+    $checks = 0; $problems = @()
+    foreach ($f in Get-Manifest) {
+        $kind = $f[0]
+        if ($kind -ne "block" -and $kind -ne "model") { continue }
+        $file = $f[1]; $path = Join-Path $dir $file
+        $anchor = "@frontmatter"; $flags = ""
+        if ($kind -eq "block") { $anchor = $f[2]; if ($f.Count -gt 7) { $flags = $f[7] } }
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            if ($flags -eq "optional" -or $flags -eq "create") { continue }
+            $checks++; $problems += "${file}: missing file"; continue
+        }
+        $checks++
+        if ($anchor -eq "@end") { continue }
+        $lines = New-Object System.Collections.Generic.List[string]
+        foreach ($l in ((Read-Text $path) -replace "`r`n", "`n") -split "`n") { $lines.Add($l) }
+        if ($anchor -eq "@frontmatter") {
+            if ($lines[0].TrimEnd() -ne "---") { $problems += "${file}: no YAML frontmatter" }
+            elseif ((Find-Line $lines "---" 1) -lt 0) { $problems += "${file}: frontmatter is not closed" }
+        } else {
+            $n = Count-Line $lines $anchor
+            if ($n -ne 1) { $problems += "${file}: anchor '$anchor' found $n times (expected 1)" }
+        }
+    }
+    return @{ checks = $checks; problems = $problems }
+}
+
+function Write-AnchorReport([string]$label, $r) {
+    if ($r.problems.Count -eq 0) { Write-Host "${label}: ok ($($r.checks) checks)"; return }
+    Write-Host "${label}: $($r.problems.Count) problem(s) in $($r.checks) checks"
+    foreach ($p in $r.problems) { Write-Host "  - $p" }
+}
+
+function Invoke-CheckAnchors {
+    $usage = "usage: check-anchors [--dir <path>]"
+    $o = Get-Opts $Rest
+    $extra = @($o.Keys | Where-Object { $_ -ne "_" -and $_ -ne "dir" })
+    if ($o["_"].Count -gt 0 -or $extra.Count -gt 0 -or ($o.ContainsKey("dir") -and $o["dir"] -is [bool])) { Fail $usage }
+    $dir = $Root; if ($o.ContainsKey("dir")) { $dir = [string]$o["dir"] }
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { Fail "directory not found: $dir" }
+    $r = Test-Anchors (Resolve-Path -LiteralPath $dir).Path
+    Write-AnchorReport "anchors" $r
+    if ($r.problems.Count -gt 0) { exit 1 }
+}
+
 # ------------------------------------------------------------------ commands
 
 function Invoke-Detect {
@@ -311,10 +376,24 @@ function Invoke-Detect {
     elseif ((Test-Path $rv) -and (Test-Path (Join-Path $Root ".agent/workflows"))) { Write-Host "gsd.version: $(((Read-Text $rv) -split "`n")[0].Trim()) (from VERSION)" }
     else { Write-Host "gsd.version: unknown" }
     if ($o.ContainsKey("remote")) {
-        try {
-            $rv = (Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/toonight/get-shit-done-for-antigravity/main/VERSION").Content.Trim()
-            Write-Host "gsd.upstream_version: $rv"
-        } catch { Write-Host "gsd.upstream_version: unreachable" }
+        $uv = ""
+        try { $uv = ([string](Invoke-WebRequest -UseBasicParsing "$UpstreamRaw/VERSION").Content).Trim() } catch { }
+        if ($uv -eq "") { $uv = "unreachable" }
+        Write-Host "gsd.upstream_version: $uv"
+        if ($uv -eq "unreachable") { Write-Host "gsd.upstream_anchors: unreachable" }
+        else {
+            # download only the GSD files patches.txt touches, then check the anchors gsd-hyb needs
+            $tmp = Join-Path ([IO.Path]::GetTempPath()) ("gsd-hyb-anchors-" + [guid]::NewGuid().ToString("N"))
+            try {
+                foreach ($file in Get-ManifestFiles) {
+                    $dst = Join-Path $tmp $file
+                    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+                    try { Invoke-WebRequest -UseBasicParsing "$UpstreamRaw/$file" -OutFile $dst }
+                    catch { if (Test-Path -LiteralPath $dst) { Remove-Item -Force -LiteralPath $dst } }
+                }
+                Write-AnchorReport "gsd.upstream_anchors" (Test-Anchors $tmp)
+            } finally { Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue }
+        }
     }
     $isGit = $false; try { git -C $Root rev-parse --is-inside-work-tree 2>$null | Out-Null; $isGit = ($LASTEXITCODE -eq 0) } catch { }
     Write-Host "git.repo: $(if ($isGit) { 'yes' } else { 'no' })"
@@ -416,7 +495,7 @@ function Invoke-InitConfig {
     $preset = "C"; if ($o.ContainsKey("preset")) { $preset = $o["preset"].ToUpper() }
     $src = Join-Path $RuntimeDir "presets/$preset.conf"
     if (-not (Test-Path $src)) { Fail "unknown preset $preset (A, B or C)" }
-    if ((Test-Path $ConfPath) -and -not $o.ContainsKey("force")) { Fail "$ConfPath exists. Use --force to replace it." }
+    if ((Test-Path $ConfPath) -and -not $o.ContainsKey("force")) { Fail ".agents/gsd-hyb/config exists. Use --force to replace it." }
     Write-Text $ConfPath (Read-Text $src)
     Write-Host "config written from preset $preset -> .agents/gsd-hyb/config"
 }
@@ -458,10 +537,22 @@ function Copy-Runtime {
     }
 }
 
+# Paths of a plan in report order (same as the bash edition): written files sorted by relative
+# path (ordinal), then files to delete in manifest order.
+function Get-PlanOrder($plan) {
+    $written = @(); $deleted = @()
+    foreach ($p in $plan.files.Keys) { if ($null -eq $plan.files[$p]) { $deleted += $p } else { $written += $p } }
+    $byRel = @{}; foreach ($p in $written) { $byRel[(Get-RelPath $p)] = $p }
+    [string[]]$rels = @($byRel.Keys)
+    [Array]::Sort($rels, [StringComparer]::Ordinal)
+    $ordered = @(); foreach ($r in $rels) { $ordered += $byRel[$r] }
+    return ,@($ordered + $deleted)
+}
+
 function Test-Applied($conf) {
     $plan = Get-Plan $conf
     $problems = @($plan.errors)
-    foreach ($p in $plan.files.Keys) {
+    foreach ($p in (Get-PlanOrder $plan)) {
         $want = $plan.files[$p]
         if ($null -eq $want) { if (Test-Path $p) { $problems += "should not exist: $(Get-RelPath $p)" }; continue }
         if (-not (Test-Path $p)) { $problems += "missing: $(Get-RelPath $p)"; continue }
@@ -483,16 +574,16 @@ function Invoke-Validators {
 
 function Invoke-Apply {
     Assert-Gsd
-    Copy-Runtime
     if (-not (Test-Path $ConfPath)) { Fail "no config: run init-config --preset C first" }
     $conf = Read-Conf $ConfPath
     $err = Test-Conf $conf
     if ($err.Count -gt 0) { Fail ("invalid config:`n  " + ($err -join "`n  ")) }
     $plan = Get-Plan $conf
     if ($plan.errors.Count -gt 0) { Fail ("nothing was changed, these patches cannot be applied:`n  " + ($plan.errors -join "`n  ")) }
+    Copy-Runtime   # only once the patches are known to apply: a refused apply writes nothing
 
     $changed = @()
-    foreach ($p in $plan.files.Keys) {
+    foreach ($p in (Get-PlanOrder $plan)) {
         $want = $plan.files[$p]
         $exists = Test-Path $p
         if ($exists -and $null -ne $want -and (Read-Text $p) -eq $want) { continue }
@@ -513,7 +604,8 @@ function Invoke-Apply {
         if (Test-Path $p) { $bp = Join-Path $bdir $rel; New-Item -ItemType Directory -Force -Path (Split-Path -Parent $bp) | Out-Null; Copy-Item -Force $p $bp }
         else { $createdRel += $rel }
     }
-    Write-Text (Join-Path $bdir "created.txt") (($createdRel -join "`n") + "`n")
+    $createdText = ""; if ($createdRel.Count -gt 0) { $createdText = ($createdRel -join "`n") + "`n" }
+    Write-Text (Join-Path $bdir "created.txt") $createdText
 
     foreach ($p in $changed) {
         if ($null -eq $plan.files[$p]) { Remove-Item -Force $p } else { Write-Text $p $plan.files[$p] }
@@ -946,6 +1038,7 @@ function Invoke-ClaudeRun {
 
 switch ($Command) {
     "detect" { Invoke-Detect }
+    "check-anchors" { Invoke-CheckAnchors }
     "install" { Invoke-Install }
     "init-config" { Invoke-InitConfig }
     "set" { Invoke-Set }
@@ -956,5 +1049,5 @@ switch ($Command) {
     "sync" { Invoke-Sync }
     "cleanup" { Invoke-Cleanup }
     "claude-run" { Invoke-ClaudeRun }
-    default { Get-Content $PSCommandPath -TotalCount 18 | Select-Object -Skip 1; exit 2 }
+    default { Get-Content $PSCommandPath -TotalCount 19 | Select-Object -Skip 1; exit 2 }
 }

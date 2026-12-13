@@ -94,6 +94,11 @@ If the user declines, stop: gsd-hyb needs GSD.
 If GSD is installed but `--remote` shows a newer upstream version, mention it and offer
 `HYB install --mode overwrite` followed by `apply` (same backups).
 
+Check `gsd.upstream_anchors` before offering any upstream install or update. If it reports
+problems, upstream GSD changed the places gsd-hyb patches, and `apply` would refuse the new files.
+Show the listed problems and recommend keeping the current GSD until gsd-hyb is updated. A fresh
+install is still possible, but say that `apply` will fail on it.
+
 ### 3. Existing config
 
 If `hyb.config: present`, run `HYB status`, show the table and ask:

@@ -41,6 +41,7 @@ result and roll back on failure.
 - [Troubleshooting](#troubleshooting)
 - [Known limitations](#known-limitations)
 - [Repository layout](#repository-layout)
+- [Development](#development)
 - [License](#license)
 
 ---
@@ -366,7 +367,8 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 
 | Command | Purpose |
 |---------|---------|
-| `detect [--remote]` | Environment, plans, quotas, key presence, GSD state (`--remote` adds the upstream GSD version) |
+| `detect [--remote]` | Environment, plans, quotas, key presence, GSD state (`--remote` adds the upstream GSD version and checks its anchors) |
+| `check-anchors [--dir <path>]` | Check that every anchor in `patches.txt` exists exactly once in a GSD tree (default: the project) |
 | `install [--mode fresh\|missing\|overwrite]` | Clone the newest GSD from GitHub into the project |
 | `init-config --preset A\|B\|C [--force]` | Write `.agents/gsd-hyb/config` from a preset |
 | `set key=value …` | Change config values (validated; nothing changes on error) |
@@ -394,6 +396,7 @@ Main config keys: `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.eff
 | Announcement line, but no subagent started | The chat ended its turn early. Send any message; the rule makes it launch immediately. |
 | `role X is not routed to claude` | The workflow and the config disagree: run `/gsd-hyb verify`, then `apply`. |
 | `verify` reports missing patches | GSD `/update` overwrote the files: run `apply`. |
+| `gsd.upstream_anchors: N problem(s)` in `detect --remote` | Upstream GSD changed a heading or file that gsd-hyb patches. Keep the current GSD until gsd-hyb supports the new version; `apply` would refuse it. |
 | `WARNING: configured model … does not appear in the models used` | Your Claude plan did not serve that model. Pick a model your plan allows. |
 | A worktree is kept by `cleanup` | Read the reason. Unmerged commits or real changes are kept on purpose: merge or copy what you need, then run `cleanup` again. |
 | A subagent's `VERIFICATION.md` or `SUMMARY.md` is missing | Run `/gsd-hyb sync`. |
@@ -424,8 +427,11 @@ Main config keys: `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.eff
 gsd-hyb/
 ├── SKILL.md              # the skill read by Antigravity (setup flow and rules), English only
 ├── README.md             # this file
+├── CHANGELOG.md          # release notes
 ├── LICENSE               # MIT
 ├── assets/banner.svg     # README header image
+├── docs/ROADMAP.md       # plan for the next versions
+├── tests/parity.sh       # PowerShell vs bash parity test
 └── runtime/
     ├── gsd-hyb.ps1       # Windows PowerShell 5.1+ / 7 (pure ASCII)
     ├── gsd-hyb.sh        # bash 3.2+ (macOS, Linux, Git Bash); same behaviour, same output
@@ -434,6 +440,23 @@ gsd-hyb/
     ├── prompts/          # prompts for claude -p roles (_common.md + one per role)
     └── presets/          # A.conf, B.conf, C.conf (default)
 ```
+
+---
+
+## Development
+
+The two scripts must keep the same behaviour. After changing either one, run the parity test from
+the repository root (needs git, bash and PowerShell; on Windows use Git Bash):
+
+```bash
+bash tests/parity.sh                       # clones the newest GSD from GitHub
+bash tests/parity.sh --gsd ../path/to/gsd  # or uses a local GSD checkout
+```
+
+It runs the same commands with both scripts on two copies of a project (config, apply, re-apply,
+verify, status, restore, invalid input, a GSD tree with a missing anchor) and compares exit codes,
+output and every project file. `detect`, `install`, `sync`, `cleanup` and `claude-run` are not
+covered: they need the network, Antigravity worktrees or model calls.
 
 ---
 

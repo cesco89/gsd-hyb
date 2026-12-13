@@ -3,6 +3,7 @@
 #
 # Run from the project root:
 #   gsd-hyb.sh detect [--remote]                  environment, plans, keys (presence only), GSD state
+#   gsd-hyb.sh check-anchors [--dir <path>]       check that every patches.txt anchor exists in a GSD tree
 #   gsd-hyb.sh install [--mode fresh|missing|overwrite]   clone GSD from GitHub into the project
 #   gsd-hyb.sh init-config --preset A|B|C [--force]       write .agents/gsd-hyb/config
 #   gsd-hyb.sh set key=value [key=value ...]              change config values (validated)
@@ -25,6 +26,7 @@ HYB_DIR="$ROOT/.agents/gsd-hyb"
 CONF="$HYB_DIR/config"
 STATE_DIR="$ROOT/.gsd-hyb"
 UPSTREAM="https://github.com/toonight/get-shit-done-for-antigravity.git"
+UPSTREAM_RAW="https://raw.githubusercontent.com/toonight/get-shit-done-for-antigravity/main"
 ROLES="researcher planner executor verifier debugger escalation"
 CODE_ROLES=" executor debugger escalation "
 PS_CMD="powershell -NoProfile -ExecutionPolicy Bypass -File .agents/gsd-hyb/gsd-hyb.ps1"
@@ -244,11 +246,11 @@ build_plan() {
   done < "$RUNTIME_DIR/patches.txt"
 }
 
-plan_paths() { (cd "$STAGE/files" && find . -type f | sed 's|^\./||' | sort); cat "$STAGE/delete"; }
+plan_paths() { (cd "$STAGE/files" && find . -type f | sed 's|^\./||' | LC_ALL=C sort); cat "$STAGE/delete"; }
 
 changed_paths() {
   local p
-  ( cd "$STAGE/files" && find . -type f | sed 's|^\./||' | sort ) | while IFS= read -r p; do
+  ( cd "$STAGE/files" && find . -type f | sed 's|^\./||' | LC_ALL=C sort ) | while IFS= read -r p; do
     cmp -s "$STAGE/files/$p" "$ROOT/$p" 2>/dev/null || echo "$p"
   done
   while IFS= read -r p; do [ -n "$p" ] && [ -f "$ROOT/$p" ] && echo "$p"; done < "$STAGE/delete"
@@ -283,7 +285,7 @@ run_validators() {
 cmd_init_config() {
   local preset; preset="$(opt preset "$@")"; preset="$(printf '%s' "${preset:-C}" | tr a-z A-Z)"
   [ -f "$RUNTIME_DIR/presets/$preset.conf" ] || fail "unknown preset $preset (A, B or C)"
-  [ -f "$CONF" ] && [ -z "$(opt force "$@")" ] && fail "$CONF exists. Use --force to replace it."
+  [ -f "$CONF" ] && [ -z "$(opt force "$@")" ] && fail ".agents/gsd-hyb/config exists. Use --force to replace it."
   mkdir -p "$HYB_DIR"; cp "$RUNTIME_DIR/presets/$preset.conf" "$CONF"
   echo "config written from preset $preset -> .agents/gsd-hyb/config"
 }
@@ -307,7 +309,7 @@ $(printf '%s\n' "$errs" | sed 's/^/  /')"; fi
 verify_problems() {  # prints problems for the current STAGE
   local p
   cat "$STAGE/errors"
-  ( cd "$STAGE/files" && find . -type f | sed 's|^\./||' | sort ) | while IFS= read -r p; do
+  ( cd "$STAGE/files" && find . -type f | sed 's|^\./||' | LC_ALL=C sort ) | while IFS= read -r p; do
     if [ ! -f "$ROOT/$p" ]; then echo "missing: $p"; elif ! cmp -s "$STAGE/files/$p" "$ROOT/$p"; then echo "not up to date: $p"; fi
   done
   while IFS= read -r p; do [ -n "$p" ] && [ -f "$ROOT/$p" ] && echo "should not exist: $p"; done < "$STAGE/delete"
@@ -324,7 +326,7 @@ restore_backup() {
 }
 
 cmd_apply() {
-  assert_gsd; copy_runtime
+  assert_gsd
   [ -f "$CONF" ] || fail "no config: run init-config --preset C first"
   local errs id b p n=0 changed probs
   errs="$(check_conf "$CONF")"; [ -z "$errs" ] || fail "invalid config:
@@ -332,6 +334,7 @@ $(printf '%s\n' "$errs" | sed 's/^/  /')"
   build_plan
   if [ -s "$STAGE/errors" ]; then fail "nothing was changed, these patches cannot be applied:
 $(sed 's/^/  /' "$STAGE/errors")"; fi
+  copy_runtime   # only once the patches are known to apply: a refused apply writes nothing
   changed="$(changed_paths)"
   if [ -z "$changed" ]; then
     echo "gsd-hyb: already applied, nothing to change (preset $(get_c preset))."; echo; table; echo; rm -rf "$STAGE"; return
@@ -750,6 +753,65 @@ cmd_claude_run() {
   printf '%s\n' "$result"
 }
 
+# ------------------------------------------------------------------ anchors
+
+# GSD files touched by block and model patches, once each, in manifest order
+manifest_files() {
+  awk -F'|' '{ sub(/\r$/, "") } ($1 == "block" || $1 == "model") && !($2 in s) { s[$2] = 1; print $2 }' "$RUNTIME_DIR/patches.txt"
+}
+
+check_anchors_dir() {  # check_anchors_dir <dir> -> one problem per line, then "#checks N"
+  local d="$1" kind f1 f2 f3 f4 f5 f6 f7 a msg n=0 bom
+  bom="$(printf '\357\273\277')"
+  while IFS='|' read -r kind f1 f2 f3 f4 f5 f6 f7; do
+    kind="${kind%$'\r'}"; f1="${f1%$'\r'}"; f7="${f7%$'\r'}"
+    case "$kind" in block) a="$f2";; model) a="@frontmatter"; f7="";; *) continue;; esac
+    if [ ! -f "$d/$f1" ]; then
+      case "$f7" in optional|create) continue;; esac
+      n=$((n + 1)); echo "$f1: missing file"; continue
+    fi
+    n=$((n + 1))
+    [ "$a" = "@end" ] && continue
+    msg="$(LC_ALL=C awk -v A="$a" -v BOM="$bom" '
+      function rtrim(s) { sub(/[ \t\r]+$/, "", s); return s }
+      { if (NR == 1 && index($0, BOM) == 1) $0 = substr($0, 4); L[++n] = $0 }
+      END {
+        if (A == "@frontmatter") {
+          if (n == 0 || rtrim(L[1]) != "---") { print "no YAML frontmatter"; exit }
+          for (i = 2; i <= n; i++) if (rtrim(L[i]) == "---") exit
+          print "frontmatter is not closed"; exit
+        }
+        c = 0; for (i = 1; i <= n; i++) if (rtrim(L[i]) == A) c++
+        if (c != 1) print "anchor \x27" A "\x27 found " c " times (expected 1)"
+      }' "$d/$f1")"
+    [ -z "$msg" ] || echo "$f1: $msg"
+  done < "$RUNTIME_DIR/patches.txt"
+  echo "#checks $n"
+}
+
+anchor_report() {  # anchor_report <label> <dir> -> report; returns 1 when there are problems
+  local out checks probs
+  out="$(check_anchors_dir "$2")"
+  checks="$(printf '%s\n' "$out" | sed -n 's/^#checks //p')"
+  probs="$(printf '%s\n' "$out" | grep -v '^#checks ' | grep -c .)"
+  if [ "$probs" -eq 0 ]; then echo "$1: ok ($checks checks)"; return 0; fi
+  echo "$1: $probs problem(s) in $checks checks"
+  printf '%s\n' "$out" | grep -v '^#checks ' | grep . | sed 's/^/  - /'
+  return 1
+}
+
+cmd_check_anchors() {
+  local d="$ROOT" usage="usage: check-anchors [--dir <path>]"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dir) { [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; } || fail "$usage"; d="$2"; shift 2 ;;
+      *) fail "$usage" ;;
+    esac
+  done
+  [ -d "$d" ] || fail "directory not found: $d"
+  anchor_report anchors "$d" || exit 1
+}
+
 # ------------------------------------------------------------------ detect / install
 
 cmd_detect() {
@@ -761,7 +823,22 @@ cmd_detect() {
   elif [ -f "$ROOT/VERSION" ] && [ -d "$ROOT/.agent/workflows" ]; then echo "gsd.version: $(head -n 1 "$ROOT/VERSION" | tr -d '\r\n ') (from VERSION)"
   else echo "gsd.version: unknown"; fi
   if [ -n "$(opt remote "$@")" ]; then
-    echo "gsd.upstream_version: $(curl -fsSL https://raw.githubusercontent.com/toonight/get-shit-done-for-antigravity/main/VERSION 2>/dev/null | tr -d '\r\n' || true)"
+    local uv tmpd fl
+    uv="$(curl -fsSL "$UPSTREAM_RAW/VERSION" 2>/dev/null | tr -d '\r\n')"; [ -n "$uv" ] || uv=unreachable
+    echo "gsd.upstream_version: $uv"
+    if [ "$uv" = unreachable ]; then echo "gsd.upstream_anchors: unreachable"
+    else
+      # download only the GSD files patches.txt touches, then check the anchors gsd-hyb needs
+      tmpd="$(mktemp -d)"
+      while IFS= read -r fl; do
+        mkdir -p "$(dirname "$tmpd/$fl")"
+        curl -fsSL "$UPSTREAM_RAW/$fl" -o "$tmpd/$fl" 2>/dev/null || rm -f "$tmpd/$fl"
+      done <<EOF
+$(manifest_files)
+EOF
+      anchor_report gsd.upstream_anchors "$tmpd"
+      rm -rf "$tmpd"
+    fi
   fi
   git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 && echo "git.repo: yes" || echo "git.repo: no"
   tool="$(json_tool)"
@@ -838,6 +915,7 @@ EOF
 
 case "$CMD" in
   detect) cmd_detect "$@" ;;
+  check-anchors) cmd_check_anchors "$@" ;;
   install) cmd_install "$@" ;;
   init-config) cmd_init_config "$@" ;;
   set) cmd_set "$@" ;;
@@ -848,5 +926,5 @@ case "$CMD" in
   sync) cmd_sync ;;
   cleanup) cmd_cleanup "$@" ;;
   claude-run) cmd_claude_run "$@" ;;
-  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
