@@ -1,0 +1,188 @@
+# Next release: v1.2.0 — starting context
+
+Read this first in a new session that continues gsd-hyb after v1.1.0. It says where things are,
+what is left, and how to work. The full plan and history are in [ROADMAP.md](ROADMAP.md); the
+user-facing behaviour is in [../README.md](../README.md) and [../CHANGELOG.md](../CHANGELOG.md).
+
+Written 2026-12-13, right after the v1.1.0 release.
+
+---
+
+## 1. Where things are
+
+### Repository
+
+| Item | Value |
+|---|---|
+| Repo | `gsd-hyb/` inside the workspace `GSD Hybrid Orchestrator/`; remote `origin` = `https://github.com/cesco89/gsd-hyb.git` |
+| `main` | v1.1.0, commit `0cbec05`, pushed; tags `v1.0.0` and `v1.1.0` pushed |
+| Working branch | **`dev/v1.2`**, created from `main`; this file is its first commit; not pushed |
+| Old branch | `dev/v1.1` is merged into `main` and can be ignored (do not delete it without asking) |
+| Installed skill | `~/.gemini/config/skills/gsd-hyb/` = v1.1.0 (`SKILL.md`, `README.md`, `runtime/`); v1.0 backup in `~/.gemini/config/gsd-hyb-v1.0.0-backup/` |
+
+### Workspace folders outside the repo (not versioned)
+
+| Folder | What it is |
+|---|---|
+| `gsd-upstream/` | Clean GSD 1.6.0 tree. Input of the parity test and of `check-anchors` |
+| `bench-harness/` | `bench.py` (phase 0 bench, tasks t1–t3), `bench2a.py` (Claude planner and escalation bench), `bench5.py` (acceptance against planted mutants); `results/` |
+| `bench/`, `bench2a/`, `bench5/` | Projects and runs used by those harnesses |
+| `artist-test/` | IDE kit of phase 6: `build.py` builds `artist-test/project/`, `python build.py report` prints the results; `CHECKLIST.md` (Italian) is the user's checklist. Model for new IDE kits |
+| `spike/`, `spike-harness/`, `s7/` | Antigravity spikes of phase 1 and S7 (history only) |
+
+### What v1.1.0 contains
+
+Profiles (`code`, `writing`, `research`, `data`, `design`), quality levels (`economy`,
+`balanced` default, `quality`), `plan-check`, `precheck`, `report` with advice, `HANDOFF.md` and
+`/resume`, optional `acceptance` and `reviewer` roles (Claude only), the Gemini `gsd-hyb-artist`
+with the `asset` command and the `assets` check, OS language in the rule. Parity test: 124/124.
+
+What was tested in the IDE: profiles, plan-check, precheck, report, handoff and the artist (phase 6
+exit: 7/7 images consistent, 0 regenerations, every subagent announced and launched, 0.91 USD list
+price of Claude, 6.6% of the 5-hour Gemini bucket).
+
+---
+
+## 2. What is left, in the suggested order
+
+The user's Claude plan is a **Pro subscription** with a weekly quota. Before any step marked
+"Claude-heavy", ask the user how much quota is left. List-price USD is only a proxy for comparing
+models.
+
+### 2.1 IDE run of the `quality` level (acceptance and reviewer) — Claude-heavy (medium)
+
+Never run in the IDE so far; covered only by the parity test and bench 5.
+- Build an IDE kit like `artist-test/`: a folder `quality-test/` with `build.py` (GSD from
+  `gsd-upstream/`, gsd-hyb from the repo, preset C, `--level quality`, profile `code`, a small SPEC
+  and a 1-phase ROADMAP) and `CHECKLIST.md` in Italian.
+- The user runs `/plan 1` and `/execute 1` in Antigravity and sends `python build.py report`.
+- Check: after the waves the chat launches `claude-run --role acceptance`, then `--role reviewer`,
+  then the verifier, each announced and launched in the same message; `ACCEPTANCE.md`, `checks/`,
+  `REVIEW.md` exist; `PRECHECK.md` has the "Acceptance checks" section; `VERIFICATION.md` cites
+  both; the cost of the two roles in `report`.
+- Also check the chat language (fix of c1c33f8: the rule names the OS language and asks to
+  translate GSD's English text). If the Low chat still copies English status text, the next step
+  is to make the scripts' own status lines follow the language.
+- Exit: the order and the artifacts above, on one phase. Then update README's Known limitations.
+
+### 2.2 Bench 2b: writing task `t4` — Claude-heavy (large); Gemini part from the IDE only
+
+From ROADMAP phase 2. The original estimate (~72 Claude runs plus grader) is too much for the
+quota: scale it down as bench 2a was (one run per variant, the variants that answer a question).
+- Task: a mini text adventure, text only. Engine and scene format given; the model writes one act
+  from a spec.
+- Hidden grading: deterministic scene-graph checks (targets exist, endings reachable, flags set
+  before read) plus a rubric scored by a fixed, blind Claude grader; grader agreement measured by
+  grading the same output twice.
+- Claude roles run headless with `claude -p` through a harness like `bench2a.py`. Gemini roles run
+  only as native subagents started from the Antigravity IDE by the user.
+- It also closes two open exit checks: phase 4 (`precheck` catches every planted graph defect on
+  `t4`) and phase 5 (acceptance on a task where the executor's own tests are weak).
+- Leftovers of 2a, only if cheap: researcher, variance, escalation re-run after the prompt change.
+- Exit: a role × model × domain table, then presets per profile and per level updated only where
+  the bench shows a gain. Results in `docs/BENCH-2B.md`.
+
+### 2.3 Phase 7: mixed projects — code work (low quota) plus one bench (Claude-heavy)
+
+- Cross-profile contracts (scene files, `STORY_BIBLE.md`, `DESIGN_TOKENS.json`, `ASSETS.md`) and
+  phase-level integration checks in `precheck`.
+- `[?]` Model per profile (`<role>@<profile>.*`) only if bench 2b shows a gain; then a
+  `route --plan <file>` command decides the agent, and the exec block only runs it.
+- Bench task `t5`: mini adventure with engine, scenes and assets.
+- Exit: `t5` complete with every integration check passing.
+
+### 2.4 Smaller items
+
+- `sync` copying images an artist left uncommitted in a worktree (deferred in phase 6; today
+  `cleanup` keeps such a worktree and reports it).
+- `[?]` `spec-review` (one Opus call that reviews SPEC.md before the roadmap): only if a bench
+  shows fewer gap closures.
+- Palette reduction in `asset`: only if a real project needs it.
+
+### 2.5 Release v1.2.0
+
+See section 4.
+
+---
+
+## 3. How to work
+
+### Branch and git
+
+- Work only on **`dev/v1.2`**. One commit per finished phase or fix, after its tests pass.
+- **Never push** during development. `main` is touched only at the release (section 4).
+- Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Commit when a phase is done, or when the user asks. Show the plan and wait for approval before
+  starting a new phase.
+
+### Tests
+
+- After every change to `runtime/gsd-hyb.ps1`, `runtime/gsd-hyb.sh` or any runtime file:
+  `bash tests/parity.sh --gsd ../gsd-upstream` from `gsd-hyb/`. It must pass (124/124 at v1.1.0;
+  new features add a scenario). It takes about 10 minutes: run it in the background.
+- **Never add or change files under `runtime/` while the parity test runs**: it copies `runtime/`
+  into both test projects, and a change in the middle makes them differ.
+- `bash runtime/gsd-hyb.sh check-anchors --dir ../gsd-upstream` after any change to `patches.txt`.
+- `GSD_HYB_DRY_RUN=1` makes `claude-run` print its prompt and exit (no tokens).
+- The parity test fixes `GSD_HYB_NOW`, `GSD_HYB_USAGE_FILE=none` and `GSD_HYB_LOCALE=it-IT`.
+
+### The two scripts
+
+- Same behaviour, byte for byte: same output, same files. Every feature goes into both.
+- `gsd-hyb.ps1`: Windows PowerShell 5.1, ASCII only, CRLF. Pitfalls already met:
+  - function names are case-insensitive (`Get-OptS` overrode `Get-Opts`);
+  - `$event` is an automatic variable;
+  - PS 5.1 drops empty-string arguments to native programs: pass `-` as the empty value;
+  - `return ,@(...)` plus `@()` at the call site nests the array: use `return @(...)`;
+  - the IDE's analyzer shows a false "switch default clause" error: check with
+    `[System.Management.Automation.Language.Parser]::ParseFile`.
+- `gsd-hyb.sh`: bash (Git Bash on Windows). Do not detect CR with `grep $'\r'`; use
+  `tr -cd '\r'`. Pipe Windows tool output through `tr -d '\r'`.
+- `runtime/patches.txt` line formats: `block|file|anchor|id|template|role|args|flags`,
+  `file|target|template|condition`, `model|...`. Flags `if:key=value` and `if:key!=value`. Blocks
+  at the same anchor end up in reverse manifest order.
+- Quality levels: `runtime/levels/*.conf`, lines may start with `claude:` or `gemini:`.
+- New runtime folders must be added to `copy_runtime` / `Copy-Runtime` (v1.1 shipped a bug where
+  `levels/` was not copied).
+
+### Engines and safety
+
+- **Never run Gemini agents headless** (`agy -p` or similar): it does not work and needs flags that
+  are too permissive. Gemini roles start only from the Antigravity IDE, as native subagents, run
+  by the user. `agy usage` (read-only quota) is allowed.
+- Claude roles may run headless with `claude -p` (that is how `claude-run` and the benches work).
+- Never ask for, print or store API keys; check only whether they are set.
+- Never put the user's personal data in requests to outside services.
+- Multi-line edits: write the patch script to a file in the scratchpad and run it from there,
+  then check the result.
+
+### Language
+
+- Chat with the user in **Italian**. Repository files (code, docs, commit messages) in **English**.
+  IDE checklists for the user are in Italian.
+
+### Quota
+
+- Keep sessions short: one roadmap item per session, a new session for the next one, starting
+  from this file and the ROADMAP status line.
+- Prefer zero-token checks (scripts) over model calls; run benches scaled down first.
+- IDE runs with Gemini roles use the Antigravity quota, not Claude's; `claude-run` roles use the
+  Claude plan.
+
+---
+
+## 4. Release v1.2.0 checklist
+
+1. All items to release are committed on `dev/v1.2`; parity test passes; `check-anchors` ok.
+2. `CHANGELOG.md`: `[Unreleased]` → `[1.2.0] - <date>`, grouped Added / Changed / Fixed, compare
+   link `v1.1.0...v1.2.0`.
+3. `README.md`: new features, diagrams updated if the flow changed, Known limitations.
+4. `docs/ROADMAP.md`: status line and phase checkboxes; mark the release in phase 8.
+5. Commit "Release v1.2.0" on `dev/v1.2`.
+6. **Ask the user** before the next steps (they publish):
+   `git checkout main && git merge --ff-only dev/v1.2`, `git tag -a v1.2.0 -m "gsd-hyb 1.2.0"`,
+   `git push origin main v1.2.0`.
+7. Re-install the global skill: back up `~/.gemini/config/skills/gsd-hyb/` outside the `skills/`
+   folder, then copy `SKILL.md`, `README.md` and `runtime/` from the repo and compare with
+   `diff -rq`.
+8. Write the starting context for the next version, as this file.
