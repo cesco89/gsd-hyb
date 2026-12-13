@@ -53,3 +53,15 @@ accessed, and a one-line note on reliability.
 
 - When the evidence does not support the conclusion the plan expects, say so: propose the
   conclusion the sources do support, and return `status: escalate` if it changes a must-have.
+
+## acceptance
+
+- Scripts check that each question named in the phase's must-haves has a section, that every
+  claim marker cites an entry of `SOURCES.md`, and that source dates respect any freshness limit.
+- Whether a conclusion follows from its sources is a `rubric:` line.
+
+## reviewer
+
+- Check that each conclusion follows from the cited sources, that counter-evidence is
+  mentioned, and that numbers match their sources. Open two or three sources to spot-check.
+- Flag claims without a source and sources that do not say what is claimed (must-fix).

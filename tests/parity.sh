@@ -362,6 +362,128 @@ step "handoff at the end of the roadmap" handoff
 export GSD_HYB_USAGE_FILE=none
 step "mark without quota" mark --phase 5
 
+# ---------------------------------------------------------------- scenario 5: quality levels, plan-check
+echo; echo "scenario 5: levels and plan-check"
+P_PS="$WORK/ps5/proj"; P_SH="$WORK/sh5/proj"
+make_project "$P_PS"; make_project "$P_SH"
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd/phases/1" "$d/.gsd/phases/2"
+  printf '# Roadmap\n\n## Phases\n\n### Phase 1: Core\n**Profile:** code\n\n### Phase 2: Docs\n**Profile:** writing\n' > "$d/.gsd/ROADMAP.md"
+  cat > "$d/.gsd/phases/1/1-PLAN.md" <<'PL'
+---
+phase: 1
+plan: 1
+wave: 1
+profile: code
+---
+
+<task type="auto">
+  <name>Good task</name>
+  <files>src/a.py</files>
+  <verify>git status --short</verify>
+  <done>clean tree</done>
+</task>
+
+<task type="auto">
+  <name>Prose after the command</name>
+  <files>src/b.py</files>
+  <verify>python -m unittest -v (exit 0, output ends with OK)</verify>
+  <done>tests pass</done>
+</task>
+
+<task type="auto">
+  <name>Prose only</name>
+  <files>src/c.py</files>
+  <verify>Checkthat it works</verify>
+</task>
+PL
+  cat > "$d/.gsd/phases/1/2-PLAN.md" <<'PL'
+---
+phase: 1
+plan: 2
+wave: 1
+profile: writing
+---
+
+<task type="auto">
+  <name>Same file as plan 1</name>
+  <files>
+    src/a.py
+    docs/a.md
+  </files>
+  <done>done</done>
+</task>
+
+<task type="checkpoint:human-verify">
+  <name>Look at it</name>
+</task>
+PL
+  printf -- '---\nphase: 1\nplan: 3\nprofile: code\n---\n\n# no tasks\n' > "$d/.gsd/phases/1/3-PLAN.md"
+  printf -- '---\nphase: 1\nplan: 4\nwave: 1\nprofile: code\n---\n<task type="auto"><name>Old</name><files>src/a.py</files></task>\n' > "$d/.gsd/phases/1/4-PLAN.md"
+  printf -- '---\nphase: 1\nplan: 4\nprofile: code\n---\n' > "$d/.gsd/phases/1/4-SUMMARY.md"
+  {
+    printf -- '---\nphase: 1\nplan: 5\nwave: 2\nprofile: nosuch\n---\n'
+    for n in 1 2 3 4; do printf '<task type="auto"><name>T%s</name><files>src/a.py</files><verify>./scripts/check.sh %s</verify><done>ok</done></task>\n' "$n" "$n"; done
+  } > "$d/.gsd/phases/1/5-PLAN.md"
+  cat > "$d/.gsd/phases/2/1-PLAN.md" <<'PL'
+---
+phase: 2
+plan: 1
+wave: 1
+profile: writing
+---
+<task type="auto">
+  <name>Guide</name>
+  <files>docs/guide.md</files>
+  <verify>rubric: the voice matches STYLE.md</verify>
+  <done>guide written</done>
+</task>
+<task type="auto">
+  <name>Length</name>
+  <files>docs/guide.md</files>
+  <verify>
+    ```bash
+    wc -w docs/guide.md
+    ```
+  </verify>
+  <done>500-800 words</done>
+</task>
+PL
+done
+
+step "init-config bad level" init-config --preset C --level best
+step "init-config C economy" init-config --preset C --level economy
+step "status economy" status
+step "set bad level" set quality.level=best
+step "set bad plan_check" set plan_check=maybe plan_check.retries=2
+step "set level balanced, keep one value" set quality.level=balanced planner.effort=high
+step "set a level value by hand (custom)" set escalation.model=claude-sonnet-5-5
+step "set level quality" set quality.level=quality
+step "set engine under a level" set planner.engine=gemini
+step "set profiles" set project.profiles=code,writing project.profile=code
+step "apply (plan-check block)" apply
+step "plan-check bad args" plan-check
+step "plan-check missing phase" plan-check --phase 9
+step "plan-check phase 1 (retry allowed)" plan-check --phase 1
+step "plan-check phase 1 again (no retries left)" plan-check --phase 1
+step "plan-check phase 2" plan-check --phase 2
+step "set optional roles" set acceptance=on reviewer=writing
+step "set bad reviewer" set reviewer=Bad
+step "set bad acceptance model" set acceptance.model=gpt-5
+step "apply (acceptance and review blocks)" apply
+step "status with optional roles" status
+dry_step "claude-run acceptance (dry run)" claude-run --role acceptance --phase 2
+dry_step "claude-run reviewer (dry run)" claude-run --role reviewer --phase 2
+step "set reviewer data" set reviewer=data
+dry_step "claude-run reviewer skipped" claude-run --role reviewer --phase 2
+step "claude-run reviewer without phase" claude-run --role reviewer
+step "set optional roles off" set acceptance=off reviewer=off
+step "claude-run acceptance when off" claude-run --role acceptance --phase 2
+step "set plan_check off" set plan_check=off
+step "apply (plan-check and optional blocks removed)" apply
+step "init-config A custom --force" init-config --preset A --level custom --force
+step "status custom" status
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

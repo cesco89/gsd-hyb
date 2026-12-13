@@ -55,3 +55,15 @@ check it against `ASSETS.md`.
 
 - When the tokens or the brand rules cannot satisfy a must-have (e.g. contrast), propose token
   changes with their impact on existing assets; return `status: escalate`.
+
+## acceptance
+
+- Scripts check formats, sizes and file names against `ASSETS.md`, and that colours and fonts
+  come from `DESIGN_TOKENS.json`; contrast ratios have a threshold.
+- The look itself is a `rubric:` line with a 1-5 threshold per criterion.
+
+## reviewer
+
+- Check consistency across screens or assets: spacing, alignment, type scale, colour use,
+  states (hover, empty, error), and accessibility (contrast, text size, alt text).
+- Every finding names the file and the token or value that should be used instead.

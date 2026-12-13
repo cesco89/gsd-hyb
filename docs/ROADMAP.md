@@ -198,9 +198,20 @@ project and the bench `t1` re-run.
 
 ## Phase 5 — New roles (S5 ok; acceptance redesigned after S6)
 
-- [ ] `plan-checker`: independent agent on a cheap model, after the planner in `/plan`; one
-      planner retry at most on rejection.
-- [ ] `acceptance`: S6 showed that no location is hidden from a subagent. Criteria are therefore
+- [x] `plan-checker` → **`plan-check` script** (2026-12-13). Bench 2a showed that every planner
+      defect was objective (prose in `<verify>`, file names, profile), so a script finds them at no
+      token cost; a model checker would add cost without a measured gain. One planner retry at most
+      (`plan_check.retries`), done by `claude-run` itself for Claude planners.
+- [x] `quality.level` with `runtime/levels/*.conf`, `init-config --level`, `/gsd-hyb level`.
+      `gaps.max` dropped: the verify-results block already escalates when a must-have fails again
+      after its gap closure, which bounds the loop.
+- [x] `acceptance` (2026-12-13): Claude only, run in a sandbox folder with SPEC, ROADMAP and the
+      phase's plans; Claude's file tools cannot leave it (`--permission-mode dontAsk`, tested), so
+      the transcript check below is not needed. Scripts go to `.gsd/phases/N/checks/`, run by
+      `precheck`.
+- [x] `reviewer` (2026-12-13): Claude only (the executors run on Gemini in every preset, so it is
+      a different family); `reviewer=all|<profiles>`.
+- Original notes: `acceptance`: S6 showed that no location is hidden from a subagent. Criteria are therefore
       written **after execution**: the executor cannot read what does not exist yet. The agent
       works from SPEC, ROADMAP and PLAN only, and its prompt forbids reading the source code.
       `precheck` runs the criteria and the verifier uses them.
@@ -223,6 +234,12 @@ Quality levels (to be confirmed by the bench):
 | max gap closures per phase | 1 | 2 | 3 |
 
 **Exit:** bench C vs C + checker + acceptance on `t1` and `t4`; defaults only on a measured gain.
+
+Status 2026-12-13: implemented (plan-check, quality levels, acceptance, reviewer). Bench on `t1`
+([BENCH-5.md](BENCH-5.md)): acceptance checks written without the code caught 9 of 9 planted
+defects with no false failures, but the executor's own tests also caught 9 of 9, so there is no
+measured gain and acceptance stays on only in `quality`. Open: the `t4` bench (phase 2b/7), where
+own tests are weak, and an IDE run of the new blocks.
 
 ## Phase 6 — Artist and images (S1–S3 positive: go)
 

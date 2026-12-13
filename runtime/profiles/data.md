@@ -50,3 +50,15 @@ allowed values, how missing values are handled.
 
 - When the data cannot support a must-have (too little, biased, leaking), show the evidence and
   propose what would make it answerable; return `status: escalate`.
+
+## acceptance
+
+- Scripts recompute the must-have numbers independently from the raw data (row counts,
+  totals, ranges, the metric with its tolerance) and compare them with the outputs.
+- A check reads raw data only; it never trusts the pipeline's intermediate files.
+
+## reviewer
+
+- Look for leakage between training and test data, silent row drops, unit or time-zone
+  mistakes, and charts or tables whose numbers do not match the data.
+- A must-fix finding gives the query or command that shows the problem.

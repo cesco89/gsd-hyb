@@ -71,3 +71,15 @@ that justifies it. Three shared files keep the work consistent across plans, age
   cannot satisfy every must-have, a style guide that conflicts with the audience.
 - Propose two or three concrete options with what each changes, then return `status: escalate`
   unless one option is clearly within the existing plan.
+
+## acceptance
+
+- Scripts for the objective criteria: word or length ranges, required sections or headings,
+  required and forbidden terms, links and references that must resolve.
+- Judgement criteria (voice, clarity, pacing) become `rubric:` lines with a 1-5 threshold.
+
+## reviewer
+
+- Read as the intended reader: unclear passages, jumps in logic, terms used before they are
+  explained, tone that breaks `STYLE.md`, contradictions with `GLOSSARY.md` or `CONTINUITY.md`.
+- Every finding quotes the passage (file and line) and proposes the rewritten sentence.

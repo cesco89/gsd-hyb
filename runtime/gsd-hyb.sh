@@ -6,6 +6,7 @@
 #   gsd-hyb.sh check-anchors [--dir <path>]       check that every patches.txt anchor exists in a GSD tree
 #   gsd-hyb.sh lint-artifacts --phase <N>         check the profile of a phase's plans and reports
 #   gsd-hyb.sh precheck --phase <N> [--timeout S]  run the plans' verify commands and profile checks
+#   gsd-hyb.sh plan-check --phase <N>             check a phase's plans before /execute (no tokens)
 #   gsd-hyb.sh report [--phase <N>]               cost, quota, verification per phase, and advice
 #   gsd-hyb.sh handoff                            write .gsd/HANDOFF.md for the next chat
 #   gsd-hyb.sh mark --phase <N> [--event <name>]  record a Gemini quota snapshot
@@ -34,15 +35,29 @@ UPSTREAM="https://github.com/toonight/get-shit-done-for-antigravity.git"
 UPSTREAM_RAW="https://raw.githubusercontent.com/toonight/get-shit-done-for-antigravity/main"
 ROLES="researcher planner executor verifier debugger escalation"
 CODE_ROLES=" executor debugger escalation "
+# optional Claude-only roles, off unless their key enables them (acceptance=on, reviewer=<profiles>|all)
+EXTRA_ROLES="acceptance reviewer"
 PS_CMD="powershell -NoProfile -ExecutionPolicy Bypass -File .agents/gsd-hyb/gsd-hyb.ps1"
 SH_CMD="bash .agents/gsd-hyb/gsd-hyb.sh"
 CMD="${1:-help}"; [ $# -gt 0 ] && shift
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
 agent_of() { case "$1" in researcher) echo gsd-researcher;; planner) echo gsd-planner;; executor) echo gsd-executor;;
-  verifier) echo gsd-verifier;; debugger) echo gsd-debugger;; escalation) echo gsd-hyb-escalation;; esac; }
+  verifier) echo gsd-verifier;; debugger) echo gsd-debugger;; escalation) echo gsd-hyb-escalation;;
+  acceptance|reviewer) echo "claude -p";; esac; }
 title_of() { case "$1" in researcher) echo Research;; planner) echo Planning;; executor) echo Execution;;
-  verifier) echo Verification;; debugger) echo Debugging;; escalation) echo Escalation;; esac; }
+  verifier) echo Verification;; debugger) echo Debugging;; escalation) echo Escalation;;
+  acceptance) echo Acceptance;; reviewer) echo Review;; esac; }
+# role_engine <role>: claude or gemini; the optional roles always run on Claude
+role_engine() { if in_list "$1" "$EXTRA_ROLES"; then echo claude; else get_c "$1.engine"; fi; }
+# role_enabled <role>: true for the six core roles, and for an optional role its key turns on
+role_enabled() {
+  case "$1" in
+    acceptance) [ "$(get_c acceptance)" = on ] ;;
+    reviewer) local v; v="$(get_c reviewer)"; [ -n "$v" ] && [ "$v" != off ] ;;
+    *) return 0 ;;
+  esac
+}
 cap() { printf '%s' "$1" | awk '{ print toupper(substr($0,1,1)) substr($0,2) }'; }
 
 # read a whole file into stdout-safe variable (keeps trailing newlines)
@@ -113,7 +128,7 @@ run_profiles() {
   case "$role" in
     planner) list="$allowed"; [ "$d" = auto ] && list=auto ;;
     executor) p="$(front_value "$ROOT/$plan" profile)"; [ -n "$p" ] || p="$d"; list="$p" ;;
-    verifier)
+    verifier|acceptance|reviewer)
       while IFS= read -r f; do
         [ -n "$f" ] || continue
         p="$(front_value "$ROOT/.gsd/phases/$phase/$f" profile)"; [ -n "$p" ] || p="$d"
@@ -159,6 +174,23 @@ check_conf() {  # check_conf <file> -> prints errors
   [ -z "$x" ] || printf '%s' "$x" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || echo "claude.max_budget_usd must be empty or a number"
   x="$(get_c report.phase_cost_usd "$f")"
   [ -z "$x" ] || printf '%s' "$x" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || echo "report.phase_cost_usd must be empty or a number"
+  x="$(get_c quality.level "$f")"
+  [ -z "$x" ] || in_list "$x" "$LEVELS custom" || echo "quality.level must be economy|balanced|quality|custom (got '$x')"
+  x="$(get_c plan_check "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "plan_check must be on|off (got '$x')"
+  x="$(get_c acceptance "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "acceptance must be on|off (got '$x')"
+  x="$(get_c reviewer "$f")"
+  if [ -n "$x" ] && [ "$x" != off ] && [ "$x" != all ]; then
+    for m in $(printf '%s' "$x" | tr ',' ' '); do
+      printf '%s' "$m" | grep -Eq "$PROFILE_RX" || echo "reviewer must be off, all or a list of profiles (got '$x')"
+    done
+  fi
+  for r in $EXTRA_ROLES; do
+    x="$(get_c "$r" "$f")"; [ -n "$x" ] && [ "$x" != off ] || continue
+    m="$(get_c "$r.model" "$f")"
+    printf '%s' "$m" | grep -Eq '^claude-[a-z0-9.-]+$' || echo "$r.model must be a claude model id like claude-sonnet-5-5 (got '$m')"
+    x="$(get_c "$r.effort" "$f")"; in_list "$x" "low medium high xhigh max" || echo "$r.effort must be low|medium|high|xhigh|max (got '$x')"
+  done
+  x="$(get_c plan_check.retries "$f")"; [ -z "$x" ] || in_list "$x" "0 1" || echo "plan_check.retries must be 0 or 1 (got '$x')"
   for x in claude.permission.readonly claude.permission.code; do
     in_list "$(get_c "$x" "$f")" "acceptEdits auto bypassPermissions" || echo "$x must be acceptEdits|auto|bypassPermissions"
   done
@@ -181,7 +213,7 @@ claude_name() {
 
 label_of() {
   local r="$1" m e a
-  m="$(get_c "$r.model")"; e="$(get_c "$r.engine")"
+  m="$(get_c "$r.model")"; e="$(role_engine "$r")"
   if [ "$e" = claude ]; then printf '%s (%s)' "$(claude_name "$m")" "$(cap "$(get_c "$r.effort")")"; return; fi
   a="$(get_c "gemini.alias.$m")"; [ -n "$a" ] || a="Gemini"
   printf '%s [%s]' "$a" "$m"
@@ -190,8 +222,9 @@ label_of() {
 table() {
   local r
   printf '%s\n%s' "| Role | Runs as | Model | Launch |" "|------|---------|-------|--------|"
-  for r in $ROLES; do
-    if [ "$(get_c "$r.engine")" = claude ]; then
+  for r in $ROLES $EXTRA_ROLES; do
+    role_enabled "$r" || continue
+    if [ "$(role_engine "$r")" = claude ]; then
       printf '\n| %s | Claude via `claude -p` | %s | `claude-run --role %s` |' "$(title_of "$r")" "$(label_of "$r")" "$r"
     else
       printf '\n| %s | native subagent `%s` | %s | `invoke_subagent` |' "$(title_of "$r")" "$(agent_of "$r")" "$(label_of "$r")"
@@ -306,9 +339,14 @@ build_plan() {
         elif [ "$f7" = optional ]; then continue
         elif [ "$f7" = create ]; then cur="$STAGE/empty"; : > "$cur"; echo "$f1" >> "$STAGE/created"
         else echo "block|$f1|$f2: missing file $f1" >> "$STAGE/errors"; continue; fi
-        eng=""; [ -n "$f5" ] && eng="$(get_c "$f5.engine")"
+        eng=""; [ -n "$f5" ] && eng="$(role_engine "$f5")"
         tpl="${f4//\{engine\}/$eng}"
-        if [ -n "$f5" ]; then
+        case "$f7" in
+          if:*!=*) k="${f7#if:}"; v="${k#*!=}"; k="${k%%!=*}"; { [ -n "$(get_c "$k")" ] && [ "$(get_c "$k")" != "$v" ]; } || tpl="" ;;
+          if:*) k="${f7#if:}"; v="${k#*=}"; k="${k%%=*}"; [ "$(get_c "$k")" = "$v" ] || tpl="" ;;
+        esac
+        if [ -z "$tpl" ]; then body=""
+        elif [ -n "$f5" ]; then
           body="$(expand "$RUNTIME_DIR/blocks/$tpl" "ROLE=$f5" "AGENT=$(agent_of "$f5")" "TITLE=$(title_of "$f5")" "LABEL=$(label_of "$f5")" "ARGS=$f6" 2>"$STAGE/err")" \
             || { echo "block|$f1|$f2: $(cat "$STAGE/err")" >> "$STAGE/errors"; continue; }
         else
@@ -374,28 +412,74 @@ run_validators() {
 
 # ------------------------------------------------------------------ commands
 
+LEVELS="economy balanced quality"
+# conf_put <file> <key> <value>: replace the key's line or append it
+conf_put() {
+  if grep -q "^$2=" "$1"; then
+    awk -v k="$2" -v v="$3" 'BEGIN { p = k "=" } index($0, p) == 1 { $0 = k "=" v } { print }' "$1" > "$1.n" && mv "$1.n" "$1"
+  else printf '%s=%s\n' "$2" "$3" >> "$1"; fi
+}
+# level_lines <level>: "<engine or *>\t<key>\t<value>" for every line of runtime/levels/<level>.conf
+level_lines() {
+  awk '{ sub(/\r$/, "") } /^[ \t]*#/ || !/=/ { next }
+    { e = "*"; l = $0; if (match(l, /^(claude|gemini):/)) { e = substr(l, 1, RLENGTH - 1); l = substr(l, RLENGTH + 1) }
+      k = substr(l, 1, index(l, "=") - 1); print e "\t" k "\t" substr(l, index(l, "=") + 1) }' "$RUNTIME_DIR/levels/$1.conf"
+}
+# apply_level <conf file> <level> [keys to keep...]: write the level's values, except the kept keys
+apply_level() {
+  local f="$1" lv="$2" e k v; shift 2
+  while IFS='	' read -r e k v; do
+    [ -n "$k" ] || continue
+    in_list "$k" "$*" && continue
+    [ "$e" = "*" ] || [ "$(get_c "${k%%.*}.engine" "$f")" = "$e" ] || continue
+    conf_put "$f" "$k" "$v"
+  done <<EOF
+$(level_lines "$lv")
+EOF
+  conf_put "$f" quality.level "$lv"
+}
+
 cmd_init_config() {
-  local preset; preset="$(opt preset "$@")"; preset="$(printf '%s' "${preset:-C}" | tr a-z A-Z)"
+  local preset level; preset="$(opt preset "$@")"; preset="$(printf '%s' "${preset:-C}" | tr a-z A-Z)"
+  level="$(opt level "$@")"; level="${level:-balanced}"
   [ -f "$RUNTIME_DIR/presets/$preset.conf" ] || fail "unknown preset $preset (A, B or C)"
+  in_list "$level" "$LEVELS custom" || fail "unknown level $level (economy, balanced, quality or custom)"
   [ -f "$CONF" ] && [ -z "$(opt force "$@")" ] && fail ".agents/gsd-hyb/config exists. Use --force to replace it."
   mkdir -p "$HYB_DIR"; cp "$RUNTIME_DIR/presets/$preset.conf" "$CONF"
-  echo "config written from preset $preset -> .agents/gsd-hyb/config"
+  [ "$level" = custom ] || apply_level "$CONF" "$level"
+  echo "config written from preset $preset, quality level $level -> .agents/gsd-hyb/config"
 }
 
 cmd_set() {
   [ -f "$CONF" ] || fail "no config yet: run init-config first"
-  local tmp pair k v errs; tmp="$(mktemp)"; cp "$CONF" "$tmp"
+  local tmp pair k v errs keys="" lv="" cur note=""; tmp="$(mktemp)"; cp "$CONF" "$tmp"
   for pair in "$@"; do
     case "$pair" in *=*) ;; *) rm -f "$tmp"; fail "expected key=value, got '$pair'";; esac
     k="${pair%%=*}"; v="${pair#*=}"
-    if grep -q "^$k=" "$tmp"; then
-      awk -v k="$k" -v v="$v" 'BEGIN { p = k "=" } index($0, p) == 1 { $0 = k "=" v } { print }' "$tmp" > "$tmp.n" && mv "$tmp.n" "$tmp"
-    else printf '%s=%s\n' "$k" "$v" >> "$tmp"; fi
+    conf_put "$tmp" "$k" "$v"
+    if [ "$k" = quality.level ]; then lv="$v"; else keys="$keys $k"; fi
   done
+  # quality level: a new level writes its values (except keys given in this call); a hand-set
+  # value of the current level makes it custom; a new engine takes the level's model for it
+  cur="$(get_c quality.level "$tmp")"
+  if [ -n "$lv" ]; then
+    in_list "$lv" "$LEVELS custom" || { rm -f "$tmp"; fail "quality.level must be economy, balanced, quality or custom (got '$lv')"; }
+    # shellcheck disable=SC2086
+    [ "$lv" = custom ] || apply_level "$tmp" "$lv" $keys
+  elif in_list "$cur" "$LEVELS"; then
+    for k in $keys; do
+      case "$k" in *.engine) continue ;; esac
+      if level_lines "$cur" | awk -F '\t' -v k="$k" '$2 == k { f = 1 } END { exit !f }'; then
+        conf_put "$tmp" quality.level custom; note="quality.level is now custom ($k set by hand)"; break
+      fi
+    done
+    # shellcheck disable=SC2086
+    case "$keys" in *.engine*) [ -n "$note" ] || apply_level "$tmp" "$cur" $keys ;; esac
+  fi
   errs="$(check_conf "$tmp")"
   if [ -n "$errs" ]; then rm -f "$tmp"; fail "invalid config, nothing changed:
 $(printf '%s\n' "$errs" | sed 's/^/  /')"; fi
-  mv "$tmp" "$CONF"; echo "config updated."
+  mv "$tmp" "$CONF"; echo "config updated."; [ -z "$note" ] || echo "$note"
 }
 
 verify_problems() {  # prints problems for the current STAGE
@@ -463,6 +547,7 @@ cmd_status() {
   [ -f "$CONF" ] || fail "no config"
   echo "preset: $(get_c preset)   claude.billing: $(get_c claude.billing)   gemini.billing: $(get_c gemini.billing)"
   echo "recommended chat model: $(get_c chat.recommended)"
+  echo "quality level: $(get_c quality.level)   plan_check: $(get_c plan_check) (retries: $(get_c plan_check.retries))"
   echo "profiles: $(commas "$(prof_allowed)")   default: $(prof_default)"; table; echo
 }
 
@@ -724,8 +809,9 @@ console.log("----"); process.stdout.write(String(d.result||""));' "$1" ;;
 
 claude_once() {  # claude_once <billing> <prompt file> <out> <err> args...
   local billing="$1" pf="$2" out="$3" err="$4"; shift 4
-  if [ "$billing" = api ]; then ANTHROPIC_API_KEY="${GSD_HYB_ANTHROPIC_API_KEY:-}" claude "$@" < "$pf" > "$out" 2> "$err"
-  else env -u ANTHROPIC_API_KEY claude "$@" < "$pf" > "$out" 2> "$err"; fi
+  ( cd "${CLAUDE_CWD:-$ROOT}" || exit 1
+    if [ "$billing" = api ]; then ANTHROPIC_API_KEY="${GSD_HYB_ANTHROPIC_API_KEY:-}" claude "$@" < "$pf" > "$out" 2> "$err"
+    else env -u ANTHROPIC_API_KEY claude "$@" < "$pf" > "$out" 2> "$err"; fi )
 }
 
 # Strict arguments: claude-run builds the prompt itself, so a wrong call must fail before any tokens are spent.
@@ -751,8 +837,8 @@ check_run_args() {
     researcher) usage="claude-run --role researcher --phase <N>   |   claude-run --role researcher --mode map"
       in_list "$mode" "research map" || add_err "--mode must be research or map"
       [ "$mode" = research ] && [ -z "$phase" ] && add_err "--phase is required" ;;
-    planner) usage="claude-run --role planner --phase <N> [--mode gaps]"
-      in_list "$mode" "standard gaps" || add_err "--mode must be standard or gaps"
+    planner) usage="claude-run --role planner --phase <N> [--mode gaps|fix]"
+      in_list "$mode" "standard gaps fix" || add_err "--mode must be standard, gaps or fix"
       [ -z "$phase" ] && add_err "--phase is required" ;;
     executor) usage="claude-run --role executor --phase <N> --plan .gsd/phases/<N>/<n>-PLAN.md"
       [ -z "$phase" ] && add_err "--phase is required"
@@ -760,6 +846,8 @@ check_run_args() {
     verifier) usage="claude-run --role verifier --phase <N>"
       [ -z "$phase" ] && add_err "--phase is required" ;;
     debugger) usage="claude-run --role debugger [--debug-state .gsd/DEBUG.md]" ;;
+    acceptance|reviewer) usage="claude-run --role $role --phase <N>"
+      [ -z "$phase" ] && add_err "--phase is required" ;;
     escalation) usage="claude-run --role escalation --phase <N>   |   claude-run --role escalation --debug-state .gsd/DEBUG.md"
       [ -z "$phase" ] && [ $has_dbg -eq 0 ] && add_err "--phase or --debug-state is required" ;;
   esac
@@ -777,12 +865,14 @@ cmd_claude_run() {
   local role model effort perm mode billing_mode billing phase plan dbg prompt pf out err code budget
   local parsed is_err cost models result errtext started secs limit_rx st msg c
   role="$(opt role "$@")"
-  in_list "$role" "$ROLES" || { echo "status: error"; echo "error: --role must be one of $ROLES"; exit 1; }
-  [ "$(get_c "$role.engine")" = claude ] || { echo "status: error"; echo "error: role $role is not routed to claude in .agents/gsd-hyb/config"; exit 1; }
+  in_list "$role" "$ROLES $EXTRA_ROLES" || { echo "status: error"; echo "error: --role must be one of $ROLES $EXTRA_ROLES"; exit 1; }
+  role_enabled "$role" || { echo "status: error"; echo "error: role $role is off in .agents/gsd-hyb/config"; exit 1; }
+  [ "$(role_engine "$role")" = claude ] || { echo "status: error"; echo "error: role $role is not routed to claude in .agents/gsd-hyb/config"; exit 1; }
   command -v claude >/dev/null 2>&1 || { echo "status: error"; echo "error: the claude CLI is not installed or not on PATH"; exit 1; }
   [ -n "$(json_tool)" ] || { echo "status: error"; echo "error: claude-run needs python3, python or node to read Claude's JSON output"; exit 1; }
   model="$(get_c "$role.model")"; effort="$(get_c "$role.effort")"
   perm="$(get_c claude.permission.readonly)"; in_list "$role" "$CODE_ROLES" && perm="$(get_c claude.permission.code)"
+  [ "$role" = acceptance ] && perm=dontAsk   # sandboxed: it may read and write only its own folder
   billing_mode="$(get_c claude.billing)"; budget="$(get_c claude.max_budget_usd)"
   phase="$(opt phase "$@")"; plan="$(opt plan "$@")"; dbg="$(opt debug-state "$@")"; mode="$(opt mode "$@")"
   if [ -z "$mode" ]; then [ "$role" = researcher ] && mode=research; [ "$role" = planner ] && mode=standard; fi
@@ -790,9 +880,19 @@ cmd_claude_run() {
   local profs
   profs="$(run_profiles "$role" "$phase" "$plan")" || { echo "status: error"; echo "error: $profs"; exit 1; }
   [ -n "$dbg" ] || dbg=".gsd/DEBUG.md"
+  if [ "$role" = reviewer ] && [ "$(get_c reviewer)" != all ]; then
+    local want p hit=""
+    want="$(get_c reviewer | tr ',' ' ')"
+    for p in $profs; do in_list "$p" "$want" && hit=1; done
+    if [ -z "$hit" ]; then
+      echo "gsd-hyb > reviewer: no plan of phase $phase has a profile in reviewer=$(get_c reviewer): skipped, no tokens used"
+      echo "----"; echo "status: skipped"; exit 0
+    fi
+  fi
   # build the prompt in a file: command substitution would drop the newlines between the parts
   pf="$(mktemp)"; out="$(mktemp)"; err="$(mktemp)"
-  { slurp "$RUNTIME_DIR/prompts/_common.md"; slurp "$RUNTIME_DIR/prompts/$role.md"; } > "$out"
+  if in_list "$role" "$EXTRA_ROLES"; then slurp "$RUNTIME_DIR/prompts/$role.md" > "$out"
+  else { slurp "$RUNTIME_DIR/prompts/_common.md"; slurp "$RUNTIME_DIR/prompts/$role.md"; } > "$out"; fi
   # shellcheck disable=SC2086
   profile_prompt "$role" $profs >> "$out"
   prompt="$(cat "$out"; printf x)"; prompt="${prompt%x}"
@@ -808,6 +908,17 @@ cmd_claude_run() {
     precheck_run "$phase" 300 | sed 's/^/gsd-hyb > /'
   fi
   set -- -p --model "$model" --effort "$effort" --output-format json --permission-mode "$perm" --no-session-persistence
+  local sb="" CLAUDE_CWD=""
+  if [ "$role" = acceptance ]; then
+    # sandbox: a folder with SPEC, ROADMAP and the phase's plans only, so the code cannot be read
+    sb="$(mktemp -d)"; mkdir -p "$sb/.gsd/phases/$phase"
+    for c in SPEC.md ROADMAP.md; do [ -f "$ROOT/.gsd/$c" ] && cp "$ROOT/.gsd/$c" "$sb/.gsd/$c"; done
+    while IFS= read -r c; do [ -n "$c" ] && cp "$ROOT/.gsd/phases/$phase/$c" "$sb/.gsd/phases/$phase/$c"; done <<EOF
+$(phase_files "$phase" '-PLAN\.md$')
+EOF
+    CLAUDE_CWD="$sb"
+    set -- "$@" --tools Read,Write,Edit,Glob,Grep --allowedTools "Write(./**)" "Edit(./**)"
+  fi
   billing=subscription; [ "$billing_mode" = api ] && billing=api
   if [ "$billing" = api ] && [ -z "${GSD_HYB_ANTHROPIC_API_KEY:-}" ]; then
     echo "status: error"; echo "error: claude.billing=api but GSD_HYB_ANTHROPIC_API_KEY is not set (rerun /gsd-hyb for setup help)"; exit 1; fi
@@ -832,6 +943,14 @@ cmd_claude_run() {
     else errtext="$errtext (fallback to API billing skipped: GSD_HYB_ANTHROPIC_API_KEY is not set)"; fi
   fi
   secs=$(( $(date +%s) - started ))
+  if [ -n "$sb" ]; then
+    # bring back only what the acceptance role may write; old checks are replaced
+    if [ -f "$sb/.gsd/phases/$phase/ACCEPTANCE.md" ]; then cp "$sb/.gsd/phases/$phase/ACCEPTANCE.md" "$ROOT/.gsd/phases/$phase/ACCEPTANCE.md"; fi
+    if [ -d "$sb/.gsd/phases/$phase/checks" ]; then
+      rm -rf "$ROOT/.gsd/phases/$phase/checks"; cp -R "$sb/.gsd/phases/$phase/checks" "$ROOT/.gsd/phases/$phase/checks"
+    fi
+    rm -rf "$sb"
+  fi
   cost="$(printf '%s' "$parsed" | sed -n 's/^cost=//p')"; models="$(printf '%s' "$parsed" | sed -n 's/^models=//p')"
   mkdir -p "$STATE_DIR"
   printf '%s\t%s\t%s\t%s\t%s\t%ss\t%s\t%s\t%s\n' "$(now_iso)" "$role" "$model" "$effort" "$billing" "$secs" "$cost" \
@@ -860,12 +979,24 @@ cmd_claude_run() {
       planner) msg="docs(phase-$phase): create execution plans" ;;
       verifier) msg="docs(phase-$phase): verification report" ;;
       executor) msg="docs(phase-$phase): plan summary" ;;
+      acceptance) msg="docs(phase-$phase): acceptance criteria" ;;
+      reviewer) msg="docs(phase-$phase): quality review" ;;
       *) msg="docs(phase-$phase): $role report" ;;
     esac
     if [ "$role" = planner ]; then c="$(save_gsd_artifacts "$msg" 0 ".gsd/phases/$phase" .gsd/STATE.md)"
     else c="$(save_gsd_artifacts "$msg" 0 ".gsd/phases/$phase")"; fi
     [ -n "$c" ] && echo "gsd-hyb > $c"
     lint_phase "$phase" | sed 's/^/gsd-hyb > /'
+    if [ "$role" = planner ] && [ "$(get_c plan_check)" = on ]; then
+      c="$(plan_check_run "$phase")"
+      printf '%s\n' "$c" | sed 's/^/gsd-hyb > /'
+      case "$c" in
+        *"next: fix the plans once"*)
+          echo "----"; printf '%s\n' "$result"
+          echo "gsd-hyb > plan-check found errors: running the planner once more with --mode fix"
+          exec "${BASH:-bash}" "$RUNTIME_DIR/gsd-hyb.sh" claude-run --role planner --phase "$phase" --mode fix ;;
+      esac
+    fi
   fi
   echo "----"
   printf '%s\n' "$result"
@@ -1030,6 +1161,7 @@ plan_tasks() {
     }
     function emit(   nm, f, n, L, i) {
       nm = inner(buf, "name"); gsub(/\n/, " ", nm); print "T\t" ty "\t" trim(nm)
+      print "D\t" (inner(buf, "done") ~ /[^ \t\n]/ ? 1 : 0)
       emitcmd(inner(buf, "verify"))
       f = inner(buf, "files"); n = split(f, L, "\n")
       for (i = 1; i <= n; i++) { t = trim(L[i]); gsub(/`/, "", t); sub(/^\.\//, "", t); if (t != "") print "F\t" t }
@@ -1230,14 +1362,15 @@ EOF
     else np=$((np + 1)); printf '### %s: PASS (%s file(s))\n\n' "$chk" "$cnt" >> "$body"; fi
     rm -f "$probs"
   done
-  # --- project checks
-  printf '## Project checks (.gsd/checks/)\n\n' >> "$body"
-  n=0
-  if [ -d "$ROOT/.gsd/checks" ]; then
+  # --- project checks, then the phase's acceptance checks (written by the acceptance role)
+  run_scripts() {  # run_scripts <dir relative to the root>: run its .sh, .py and .ps1 scripts; sets n
+    local rdir="$1"
+    n=0
+    [ -d "$ROOT/$rdir" ] || return 0
     py="$(check_python)"; psh="$(check_powershell)"
     while IFS= read -r f; do
       [ -n "$f" ] || continue
-      n=$((n + 1)); rel=".gsd/checks/$f"
+      n=$((n + 1)); rel="$rdir/$f"
       case "$f" in
         *.sh) rc="$(GSD_PHASE="$phase" run_check "$out" "$to" "${BASH:-bash}" "$rel" "$phase")" ;;
         *.py) if [ -z "$py" ]; then ns=$((ns + 1)); printf '### %s: SKIP (no python)\n\n' "$f" >> "$body"; continue; fi
@@ -1247,10 +1380,17 @@ EOF
       esac
       emit_run "$f" "$rel $phase" "$rc" "$out"
     done <<EOF
-$( (cd "$ROOT/.gsd/checks" && ls -1 2>/dev/null) | grep -E '\.(sh|py|ps1)$' | LC_ALL=C sort)
+$( (cd "$ROOT/$rdir" && ls -1 2>/dev/null) | grep -E '\.(sh|py|ps1)$' | LC_ALL=C sort)
 EOF
-  fi
+  }
+  printf '## Project checks (.gsd/checks/)\n\n' >> "$body"
+  run_scripts .gsd/checks
   [ "$n" -gt 0 ] || printf 'None (scripts .sh, .py or .ps1 in .gsd/checks/ run here with the phase number).\n\n' >> "$body"
+  if [ -d "$dir/checks" ]; then
+    printf '## Acceptance checks (.gsd/phases/%s/checks/)\n\nWritten from SPEC, ROADMAP and the plans by the acceptance role, which could not see the code.\n\n' "$phase" >> "$body"
+    run_scripts ".gsd/phases/$phase/checks"
+    [ "$n" -gt 0 ] || printf 'None.\n\n' >> "$body"
+  fi
   # --- write
   { printf -- '---\nphase: %s\ngenerated_by: gsd-hyb precheck\ncommit: %s\nshell: bash\nresult: %s\n---\n\n' \
       "$phase" "$commit" "$([ "$nf" -gt 0 ] && echo fail || echo pass)"
@@ -1276,6 +1416,107 @@ cmd_precheck() {
   [ -d "$ROOT/.gsd/phases/$phase" ] || fail "phase directory not found: .gsd/phases/$phase"
   usage_snapshot "$phase" precheck > /dev/null
   precheck_run "$phase" "$to"
+}
+
+# ---- plan-check: zero-token checks of a phase's plans before /execute
+# roadmap_profiles <phase>: the phase's **Profile:** list from ROADMAP.md, space-separated
+roadmap_profiles() {
+  roadmap_phases | awk -F '\t' -v p="$1" '$1 == p { s = $3; gsub(/[,[\]]/, " ", s); gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); print s; exit }'
+}
+# plan_check_run <phase>: writes .gsd/phases/<N>/PLAN-CHECK.md, prints the summary and one line
+# per problem; returns 1 when there are errors
+plan_check_run() {
+  local phase="$1" dir="$ROOT/.gsd/phases/$1" f tmp rec kind ty name cmd files have hd w p d allowed rp
+  local np=0 nt=0 errs="" warns="" ne=0 nw=0 tasks first seen wave_files="" status attempt retries
+  tmp="$(mktemp)"; d="$(prof_default)"; allowed="$(prof_allowed)"; rp="$(roadmap_profiles "$phase")"
+  add_e() { errs="${errs}- $1
+"; ne=$((ne + 1)); }
+  add_w() { warns="${warns}- $1
+"; nw=$((nw + 1)); }
+  check_task() {
+    [ "$have" = 1 ] || return 0
+    local t="$f / $name"
+    tasks=$((tasks + 1)); nt=$((nt + 1))
+    case "$ty" in *checkpoint*) return 0 ;; esac
+    [ "$hd" = 1 ] || add_w "$t: no <done>"
+    [ -n "$files" ] || add_w "$t: no <files>"
+    if [ -z "$cmd" ]; then add_e "$t: no <verify>"; return 0; fi
+    case "$(printf '%s' "$cmd" | head -n 1 | tr 'A-Z' 'a-z')" in manual:*|rubric:*) return 0 ;; esac
+    if ! "${BASH:-bash}" -n -c "$cmd" < /dev/null > /dev/null 2>&1; then
+      add_e "$t: <verify> is not valid bash (keep only the command there; the expected result goes in <done>)"; return 0
+    fi
+    first="$(printf '%s\n' "$cmd" | awk 'NF { print $1; exit }')"
+    case "$first" in */*|*=*|*\\*) ;; *)
+      (cd "$ROOT" && "${BASH:-bash}" -c 'command -v "$1"' _ "$first" < /dev/null > /dev/null 2>&1) || add_w "$t: '$first' is not a command on this machine" ;;
+    esac
+  }
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    [ -f "$dir/${f%-PLAN.md}-SUMMARY.md" ] && continue   # already executed
+    np=$((np + 1)); tasks=0
+    w="$(front_value "$dir/$f" wave)"; p="$(front_value "$dir/$f" profile)"
+    [ -n "$w" ] || add_e "$f: no wave: in the frontmatter"
+    if [ -z "$p" ]; then [ "$d" = auto ] && add_e "$f: no profile: and project.profile is auto"
+    elif ! in_list "$p" "$allowed"; then add_e "$f: profile '$p' is not in project.profiles ($(commas "$allowed"))"
+    elif [ -n "$rp" ] && ! in_list "$p" "$rp"; then add_w "$f: profile '$p' is not on the roadmap's Profile line for phase $phase ($(commas "$rp")): the objective should say why"; fi
+    name=""; ty=""; cmd=""; files=""; have=0; hd=0
+    plan_tasks "$dir/$f" > "$tmp"
+    while IFS= read -r rec; do
+      kind="${rec%%	*}"; rec="${rec#*	}"
+      case "$kind" in
+        T) check_task; have=1; ty="${rec%%	*}"; name="${rec#*	}"; cmd=""; files=""; hd=0 ;;
+        C) cmd="${cmd:+$cmd
+}$rec" ;;
+        D) hd="$rec" ;;
+        F) files="${files:+$files
+}$rec"
+           seen="$(printf '%s' "$wave_files" | awk -F '\t' -v w="$w" -v x="$rec" -v f="$f" '$1 == w && $2 == x && $3 != f { print $3; exit }')"
+           [ -n "$seen" ] && add_e "$rec is in $seen and $f, both wave $w: plans of one wave run in parallel"
+           wave_files="$wave_files$w	$rec	$f
+" ;;
+      esac
+    done < "$tmp"
+    check_task
+    [ "$tasks" -gt 0 ] || add_e "$f: no <task> blocks"
+    [ "$tasks" -gt 3 ] && add_w "$f: $tasks tasks (GSD plans have 2-3)"
+  done <<EOF2
+$(phase_files "$phase" '-PLAN\.md$')
+EOF2
+  rm -f "$tmp"
+  [ $np -gt 0 ] || add_e "no plans to check (every *-PLAN.md without a SUMMARY)"
+  status=passed; [ $ne -gt 0 ] && status=issues_found
+  # attempt = failed checks in a row; plan_check.retries says how many planner fixes are allowed
+  attempt=1
+  if [ "$(front_value "$dir/PLAN-CHECK.md" status)" = issues_found ]; then
+    attempt="$(front_value "$dir/PLAN-CHECK.md" attempt)"; printf '%s' "$attempt" | grep -Eq '^[0-9]+$' || attempt=1
+    attempt=$((attempt + 1))
+  fi
+  retries="$(get_c plan_check.retries)"; [ -n "$retries" ] || retries=0
+  { printf -- '---\nphase: %s\nchecked: %s\nstatus: %s\nattempt: %s\nerrors: %s\nwarnings: %s\n---\n\n' "$phase" "$(now_iso)" "$status" "$attempt" "$ne" "$nw"
+    printf '# Plan check: phase %s\n\n%s plan(s), %s task(s). Errors must be fixed before /execute; warnings are for the\nplanner to judge.\n\n## Errors\n\n' "$phase" "$np" "$nt"
+    if [ -n "$errs" ]; then printf '%s' "$errs"; else printf 'None.\n'; fi
+    printf '\n## Warnings\n\n'
+    if [ -n "$warns" ]; then printf '%s' "$warns"; else printf 'None.\n'; fi
+  } > "$dir/PLAN-CHECK.md"
+  echo "plan-check: $np plan(s), $nt task(s), $ne error(s), $nw warning(s) -> .gsd/phases/$phase/PLAN-CHECK.md"
+  [ -n "$errs" ] && printf '%s' "$errs" | sed 's/^- /  - ERROR /'
+  [ -n "$warns" ] && printf '%s' "$warns" | sed 's/^- /  - warning: /'
+  if [ $ne -gt 0 ]; then
+    if [ "$attempt" -le "$retries" ]; then
+      echo "next: fix the plans once: run the planner again for phase $phase with the task \"fix the plans; the problems are in .gsd/phases/$phase/PLAN-CHECK.md\", then run plan-check again"
+    else
+      echo "next: stop before /execute and show these errors to the user (no planner retries left)"
+    fi
+  fi
+  [ $ne -eq 0 ]
+}
+
+cmd_plan_check() {
+  local phase
+  phase="$(phase_arg "usage: plan-check --phase <N>" "$@")" || exit 1
+  [ -f "$CONF" ] || fail "no config"
+  [ -d "$ROOT/.gsd/phases/$phase" ] || fail "phase directory not found: .gsd/phases/$phase"
+  plan_check_run "$phase" || exit 1
 }
 
 # ---- report
@@ -1637,6 +1878,7 @@ case "$CMD" in
   check-anchors) cmd_check_anchors "$@" ;;
   lint-artifacts) cmd_lint_artifacts "$@" ;;
   precheck) cmd_precheck "$@" ;;
+  plan-check) cmd_plan_check "$@" ;;
   report) cmd_report "$@" ;;
   handoff) cmd_handoff "$@" ;;
   mark) cmd_mark "$@" ;;
@@ -1650,5 +1892,5 @@ case "$CMD" in
   sync) cmd_sync ;;
   cleanup) cmd_cleanup "$@" ;;
   claude-run) cmd_claude_run "$@" ;;
-  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

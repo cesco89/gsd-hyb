@@ -5,6 +5,34 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+### Added (phase 5, part 1)
+- **Quality levels** (`quality.level`: `economy`, `balanced`, `quality`, `custom`), in
+  `runtime/levels/*.conf`. A level sets the role models and the plan check in one step; engines
+  stay as the preset chose them. `init-config --level` (default `balanced`), `set quality.level=`,
+  `/gsd-hyb level`. Changing one of the level's values by hand makes the level `custom`; changing a
+  role's engine takes the level's model for it. Configs without the key work as before.
+- **`plan-check --phase N`** (no tokens): frontmatter, every `<verify>` is valid bash, `<done>` and
+  `<files>` present, files shared by plans of one wave, plan profile against the roadmap's
+  `**Profile:**` line. Writes `.gsd/phases/N/PLAN-CHECK.md` and a `next:` line. Keys `plan_check`
+  (`on|off`) and `plan_check.retries` (`0|1`). With `plan_check=on`, `/plan` gets a plan-check
+  step, and `claude-run --role planner` runs it and, when allowed, re-runs the planner once with
+  the new `--mode fix`.
+- Manifest flag `if:<key>=<value>` (or `if:<key>!=<value>`, true only for a non-empty value): a
+  block is present only while the condition holds.
+
+### Added (phase 5, part 2)
+- **Acceptance role** (`acceptance=on`, Claude only): `claude-run --role acceptance --phase N`
+  runs Claude in a sandbox folder holding only SPEC, ROADMAP and the phase's plans
+  (`--permission-mode dontAsk`, file tools only, writes allowed only there), so it cannot read
+  the code. It writes `ACCEPTANCE.md` and `checks/` scripts, which `precheck` runs in a new
+  section "Acceptance checks".
+- **Reviewer role** (`reviewer=off|all|<profiles>`, Claude only): writes `REVIEW.md` with
+  must-fix and should-fix findings; skipped without a call when no plan of the phase has a listed
+  profile.
+- Both run in `/execute` before the verifier (blocks present only when enabled); the verifier's
+  precheck block and prompt explain how to use `ACCEPTANCE.md` and `REVIEW.md`. Profiles gained
+  `## acceptance` and `## reviewer` sections. Level `quality` turns both on.
+
 ### Changed
 - From bench 2a ([docs/BENCH-2A.md](docs/BENCH-2A.md)):
   - `precheck` checks each `<verify>` with `bash -n` first, so a command with prose after it is

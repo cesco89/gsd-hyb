@@ -58,6 +58,7 @@ If the user typed `/gsd-hyb <sub>`, run it directly and report, without the wiza
 |-----|---------|-------|
 | `status` | `HYB status` | Role table and billing. |
 | `verify` | `HYB verify` | If patches are missing (e.g. after GSD `/update`), offer `HYB apply`. |
+| `level` | `HYB set quality.level=<economy|balanced|quality>`, then `HYB apply` | Without an argument, show the current level (`HYB status`) and the three levels from setup step 4b; ask which one. Confirm before applying. A level rewrites the role models and plan-check options (engines stay); `custom` keeps the values as they are. |
 | `profile` | see "Choosing profiles" below | Shows the current profiles, proposes new ones from SPEC.md, confirms, then `HYB set`. No `apply` needed: agents read the profiles at run time. |
 | `report` | `HYB report` | Per phase: profiles, plans, gap-closure plans, verification, first pass, Claude runs and cost (list price), escalations, Gemini quota used. Then advice lines. Show the table as is. For each advice line ask whether to apply it; apply only the confirmed ones with `HYB set ...` then `HYB apply`. Never change the config on your own. |
 | `cleanup` | `HYB cleanup --dry-run`, then `HYB cleanup` after the user confirms | Runs `sync` first, then removes only subagent worktrees that are merged and whose every changed file exists identically in the project (Antigravity copies the project's uncommitted files into each worktree; those do not block). Lists kept ones with the reason. Then commits GSD files left uncommitted under `.gsd/phases/` (plans, summaries, reports), committing only those paths, and writes `.gsd/HANDOFF.md` for the next chat. |
@@ -143,7 +144,7 @@ Present preset C as the token-optimized recommendation, with the labels exactly 
 | Role | Runs as | Model | Thinking |
 |------|---------|-------|----------|
 | Research | Claude via `claude -p` | Claude Opus 5.5 | Medium |
-| Planning | Claude via `claude -p` | Claude Opus 5.5 | Medium |
+| Planning | Claude via `claude -p` | Claude Sonnet 5.5 | Medium |
 | Execution | Gemini native subagent (`flash`) | Gemini 4 Hydrogen | High |
 | Verification | Gemini native subagent (`flash`) | Gemini 4 Hydrogen | High |
 | Debugging | Gemini native subagent (`flash`) | Gemini 4 Hydrogen | High |
@@ -152,12 +153,27 @@ Present preset C as the token-optimized recommendation, with the labels exactly 
 Chat (coordinator) model: **Gemini 4 Hydrogen (Low)**, selected by the user in Antigravity.
 
 Why: benchmarked on 2026-12-12 against a Neon-based setup (preset B): same quality on execution,
-verification and debugging, with 25-45% less Gemini quota. Opus does the reasoning-heavy and
-rare steps on the Claude plan, and Gemini flash does the frequent ones.
+verification and debugging, with 25-45% less Gemini quota. Claude does the reasoning-heavy and
+rare steps on the Claude plan, and Gemini flash does the frequent ones. Planning is on Sonnet
+because of the quality level `balanced` (step 4b): in bench 2a Sonnet planned as well as Opus at
+50-60% of the cost.
 
 Options: 1. Use preset C (recommended); 2. Customize role by role; 3. Preset B (verifier and
 debugger on `inherit`, chat Gemini 4 Neon (Medium): more Gemini quota); 4. Preset A (executor
 on `inherit` too).
+
+### 4b. Quality level
+
+Unless the user chose to customize role by role, ask one question (default `balanced`):
+
+| Level | What it changes | When |
+|-------|-----------------|------|
+| `economy` | Sonnet for research, planning and escalation (Sonnet high), Haiku for a Claude executor, Gemini `flash` everywhere; plan-check without planner retry | Tight quota, simple projects |
+| `balanced` (recommended) | Sonnet plans, Opus researches and handles escalations; plan-check with one planner retry | Most projects |
+| `quality` | Opus for every judgement role, Gemini `pro` verifies; plan-check with one retry; acceptance checks (written without seeing the code) and a Claude quality review before the verifier | Critical work, quota to spare |
+
+The level never changes the engines (Gemini or Claude) chosen by the preset. Choosing
+"customize role by role" (step 5) means level `custom`.
 
 Adapt the recommendation to what detect showed. For example: no Claude login → route
 Research, Planning and Escalation to Gemini `pro`. Gemini weekly quota very low → mention it.
@@ -245,13 +261,18 @@ billing per provider, the recommended chat model, and what will change:
 - a profile step in `/new-project` (after SPEC.md) and `/new-milestone`; `/resume` reads
   `.gsd/HANDOFF.md`;
 - rule `.agents/rules/gsd-hybrid.md` (always on), `PROJECT_RULES.md` section, `.gemini/GEMINI.md` pointer, and `.gsd-hyb/` and `.gsd/HANDOFF.md` added to `.gitignore`;
-- `.agents/agents/gsd-hyb-escalation.md`, only when escalation runs on Gemini.
+- `.agents/agents/gsd-hyb-escalation.md`, only when escalation runs on Gemini;
+- with `plan_check=on` (every level): a plan-check step in `/plan` (zero tokens; at most one
+  planner retry when the level allows it);
+- with `acceptance=on` or `reviewer` not `off` (level `quality`): steps before the verifier in
+  `/execute` that run `claude-run --role acceptance` / `--role reviewer`.
 Backups go to `.gsd-hyb/backups/`. Ask for confirmation.
 
 ### 9. Write and apply
 
-1. Config: `HYB init-config --preset <A|B|C>` (add `--force` if a config exists and the
-   user chose to start again), then one `HYB set key=value ...` with every value that differs
+1. Config: `HYB init-config --preset <A|B|C> --level <economy|balanced|quality|custom>` (add
+   `--force` if a config exists and the user chose to start again; `custom` after the role
+   wizard), then one `HYB set key=value ...` with every value that differs
    from the preset (profiles, engines, models, efforts, billing, cap, permissions; e.g.
    `chat.recommended="Gemini 4 Neon (Medium)"` when roles use `inherit` with Neon).
    `set` validates everything (e.g. rejects full Gemini model ids) and changes nothing on error.

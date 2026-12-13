@@ -10,7 +10,8 @@
 # <template>  file in blocks/; "{engine}" is replaced by the role's engine (claude|gemini).
 #             A template that renders empty removes the block.
 # <flags>     optional: "optional" = skip silently when the file does not exist;
-#             "create" = create the file when missing.
+#             "create" = create the file when missing; "if:<key>=<value>" = the block is present
+#             only while the config holds that value (otherwise it is removed).
 # <condition> for file patches: <key>=<value> that must hold in the config, or "always".
 #
 # GSD version these anchors were verified against: 1.6.0
@@ -31,12 +32,18 @@ block|.agent/workflows/map.md|## 0. Delegate the Mapping|route-researcher|route.
 # --- planning
 block|.agent/workflows/plan.md|## 6. Create Plans|route-planner|route.{engine}.md|planner|--phase {N}|
 
+# --- plan check (only with plan_check=on)
+block|.agent/workflows/plan.md|## 7. Verify Plans (Checker Logic)|plan-check|plan-check.md|||if:plan_check=on
+
 # --- execution
 block|.agent/workflows/execute.md|### 6b. Delegate Each Plan in the Wave|route-executor|exec.{engine}.md|executor|--phase {N} --plan .gsd/phases/{N}/{n}-PLAN.md|
 block|.agent/workflows/execute.md|### 6d. Close the Wave|close-wave|close-wave.md|||
 
 # --- verification
 block|.agent/workflows/execute.md|## 7. Verify Phase Goal|route-verifier|route.{engine}.md|verifier|--phase {N}|
+# optional roles before the verifier (a later line lands above an earlier one: acceptance, review, verifier)
+block|.agent/workflows/execute.md|## 7. Verify Phase Goal|pre-verify-review|pre-verify.md|reviewer||if:reviewer!=off
+block|.agent/workflows/execute.md|## 7. Verify Phase Goal|pre-verify-acceptance|pre-verify.md|acceptance||if:acceptance=on
 block|.agent/workflows/verify.md|## 0. Delegate to a Fresh Verifier|route-verifier|route.{engine}.md|verifier|--phase {N}|
 block|.agent/workflows/verify.md|## 5. Handle Results|verify-results|verify-results.{engine}.md|escalation|--phase {N}|
 

@@ -6,6 +6,7 @@ Run from the project root:
   gsd-hyb.ps1 check-anchors [--dir <path>]   check that every patches.txt anchor exists in a GSD tree
   gsd-hyb.ps1 lint-artifacts --phase <N>     check the profile of a phase's plans and reports
   gsd-hyb.ps1 precheck --phase <N> [--timeout S]  run the plans' verify commands and profile checks
+  gsd-hyb.ps1 plan-check --phase <N>             check a phase's plans before /execute (no tokens)
   gsd-hyb.ps1 report [--phase <N>]           cost, quota, verification per phase, and advice
   gsd-hyb.ps1 handoff                        write .gsd/HANDOFF.md for the next chat
   gsd-hyb.ps1 mark --phase <N> [--event <name>]  record a Gemini quota snapshot
@@ -38,10 +39,14 @@ $StateDir = Join-Path $Root ".gsd-hyb"
 $Upstream = "https://github.com/toonight/get-shit-done-for-antigravity.git"
 $UpstreamRaw = "https://raw.githubusercontent.com/toonight/get-shit-done-for-antigravity/main"
 $Roles = @("researcher", "planner", "executor", "verifier", "debugger", "escalation")
+# optional Claude-only roles, off unless their key enables them (acceptance=on, reviewer=<profiles>|all)
+$ExtraRoles = @("acceptance", "reviewer")
 $Agents = @{ researcher = "gsd-researcher"; planner = "gsd-planner"; executor = "gsd-executor";
-             verifier = "gsd-verifier"; debugger = "gsd-debugger"; escalation = "gsd-hyb-escalation" }
+             verifier = "gsd-verifier"; debugger = "gsd-debugger"; escalation = "gsd-hyb-escalation";
+             acceptance = "claude -p"; reviewer = "claude -p" }
 $Titles = @{ researcher = "Research"; planner = "Planning"; executor = "Execution";
-             verifier = "Verification"; debugger = "Debugging"; escalation = "Escalation" }
+             verifier = "Verification"; debugger = "Debugging"; escalation = "Escalation";
+             acceptance = "Acceptance"; reviewer = "Review" }
 $CodeRoles = @("executor", "debugger", "escalation")
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 $PS = "powershell -NoProfile -ExecutionPolicy Bypass -File .agents/gsd-hyb/gsd-hyb.ps1"
@@ -178,7 +183,7 @@ function Resolve-RunProfiles($conf, [string]$role, [string]$phase, [string]$plan
     switch ($role) {
         "planner" { $list = $allowed; if ($d -ceq "auto") { $list = @("auto") } }
         "executor" { $p = Get-FrontValue (Join-Path $Root $plan) "profile"; if ($p -eq "") { $p = $d }; $list = @($p) }
-        "verifier" {
+        { @("verifier", "acceptance", "reviewer") -ccontains $_ } {
             foreach ($f in (Get-PhaseFiles $phase '-PLAN\.md$')) {
                 $p = Get-FrontValue (Join-Path $Root ".gsd/phases/$phase/$f") "profile"; if ($p -eq "") { $p = $d }
                 if ($list -cnotcontains $p) { $list += $p }
@@ -260,6 +265,22 @@ function Test-Conf($conf) {
     if ($b -ne "" -and $b -notmatch '^[0-9]+(\.[0-9]+)?$') { $err += "claude.max_budget_usd must be empty or a number" }
     $b = Get-C $conf "report.phase_cost_usd"
     if ($b -ne "" -and $b -notmatch '^[0-9]+(\.[0-9]+)?$') { $err += "report.phase_cost_usd must be empty or a number" }
+    $x = Get-C $conf "quality.level"
+    if ($x -ne "" -and ($Levels + @("custom")) -cnotcontains $x) { $err += "quality.level must be economy|balanced|quality|custom (got '$x')" }
+    $x = Get-C $conf "plan_check"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "plan_check must be on|off (got '$x')" }
+    $x = Get-C $conf "acceptance"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "acceptance must be on|off (got '$x')" }
+    $x = Get-C $conf "reviewer"
+    if ($x -ne "" -and $x -cne "off" -and $x -cne "all") {
+        foreach ($m in ($x -split ',')) { if ($m -cnotmatch $ProfileRx) { $err += "reviewer must be off, all or a list of profiles (got '$x')" } }
+    }
+    foreach ($r in $ExtraRoles) {
+        $x = Get-C $conf $r; if ($x -eq "" -or $x -ceq "off") { continue }
+        $m = Get-C $conf "$r.model"
+        if ($m -notmatch '^claude-[a-z0-9.-]+$') { $err += "$r.model must be a claude model id like claude-sonnet-5-5 (got '$m')" }
+        $x = Get-C $conf "$r.effort"
+        if (@("low", "medium", "high", "xhigh", "max") -notcontains $x) { $err += "$r.effort must be low|medium|high|xhigh|max (got '$x')" }
+    }
+    $x = Get-C $conf "plan_check.retries"; if ($x -ne "" -and @("0", "1") -cnotcontains $x) { $err += "plan_check.retries must be 0 or 1 (got '$x')" }
     foreach ($k in @("claude.permission.readonly", "claude.permission.code")) {
         if (@("acceptEdits", "auto", "bypassPermissions") -notcontains (Get-C $conf $k)) { $err += "$k must be acceptEdits|auto|bypassPermissions" }
     }
@@ -280,9 +301,17 @@ function Get-ClaudeName([string]$model) {
     return "Claude $name"
 }
 
+# claude or gemini; the optional roles always run on Claude
+function Get-RoleEngine($conf, [string]$role) { if ($ExtraRoles -ccontains $role) { return "claude" } return (Get-C $conf "$role.engine") }
+# true for the six core roles, and for an optional role its key turns on
+function Test-RoleEnabled($conf, [string]$role) {
+    if ($role -ceq "acceptance") { return ((Get-C $conf "acceptance") -ceq "on") }
+    if ($role -ceq "reviewer") { $v = Get-C $conf "reviewer"; return ($v -ne "" -and $v -cne "off") }
+    return $true
+}
 function Get-Label($conf, [string]$role) {
     $m = Get-C $conf "$role.model"
-    if ((Get-C $conf "$role.engine") -eq "claude") {
+    if ((Get-RoleEngine $conf $role) -eq "claude") {
         $eff = Get-C $conf "$role.effort"
         return "$(Get-ClaudeName $m) ($((Get-Culture).TextInfo.ToTitleCase($eff)))"
     }
@@ -293,9 +322,10 @@ function Get-Label($conf, [string]$role) {
 
 function Get-Table($conf) {
     $rows = @("| Role | Runs as | Model | Launch |", "|------|---------|-------|--------|")
-    foreach ($r in $Roles) {
+    foreach ($r in ($Roles + $ExtraRoles)) {
+        if (-not (Test-RoleEnabled $conf $r)) { continue }
         $lab = Get-Label $conf $r
-        if ((Get-C $conf "$r.engine") -eq "claude") {
+        if ((Get-RoleEngine $conf $r) -eq "claude") {
             $rows += "| $($Titles[$r]) | Claude via ``claude -p`` | $lab | ``claude-run --role $r`` |"
         } else {
             $rows += "| $($Titles[$r]) | native subagent ``$($Agents[$r])`` | $lab | ``invoke_subagent`` |"
@@ -397,7 +427,7 @@ function Get-Manifest {
     return $rows
 }
 
-function Get-Engine($conf, [string]$role) { if ($role -eq "") { return "" } return (Get-C $conf "$role.engine") }
+function Get-Engine($conf, [string]$role) { if ($role -eq "") { return "" } return (Get-RoleEngine $conf $role) }
 
 # Compute every change in memory. Returns @{ files = ordered path->newText; created = list; errors = list }
 function Get-Plan($conf) {
@@ -416,6 +446,14 @@ function Get-Plan($conf) {
                 elseif ($flags -eq "create") { $text = ""; $created += $path }
                 else { throw "missing file $file" }
                 $tpl = $tpl.Replace("{engine}", (Get-Engine $conf $role))
+                if ($flags.StartsWith("if:")) {
+                    $cond = $flags.Substring(3); $ne = $cond.IndexOf("!=")
+                    if ($ne -gt 0) {
+                        $cv = Get-C $conf $cond.Substring(0, $ne)
+                        $on = ($cv -ne "" -and $cv -cne $cond.Substring($ne + 2))
+                    } else { $ce = $cond.IndexOf("="); $on = ((Get-C $conf $cond.Substring(0, $ce)) -ceq $cond.Substring($ce + 1)) }
+                    if (-not $on) { $new[$path] = Set-Block $text $file $anchor $id ""; continue }
+                }
                 $rv = $vars.Clone()
                 if ($role -ne "") {
                     $rv["ROLE"] = $role; $rv["AGENT"] = $Agents[$role]; $rv["TITLE"] = $Titles[$role]
@@ -651,36 +689,89 @@ function Invoke-Install {
     if ($mode -ne "fresh") { Write-Host "existing .gsd/ files were kept. Run apply to re-patch the new GSD files." }
 }
 
+$Levels = @("economy", "balanced", "quality")
+# config text helpers: replace a key's line or append it; parse the text into an ordered map
+function Set-ConfText([string]$text, [string]$k, [string]$v) {
+    $pattern = "(?m)^" + [regex]::Escape($k) + "=.*$"
+    if ($text -match $pattern) { return [regex]::Replace($text, $pattern, ("$k=$v" -replace '\$', '$$$$')) }
+    return $text.TrimEnd() + "`n$k=$v`n"
+}
+function ConvertFrom-ConfText([string]$text) {
+    $c = [ordered]@{}
+    foreach ($line in $text -split "`r?`n") {
+        $l = $line.Trim(); if ($l -eq "" -or $l.StartsWith("#")) { continue }
+        $eq = $l.IndexOf("="); if ($eq -gt 0) { $c[$l.Substring(0, $eq).Trim()] = $l.Substring($eq + 1).Trim() }
+    }
+    return $c
+}
+# lines of runtime/levels/<level>.conf as @{ e = engine or *; k; v }
+function Get-LevelLines([string]$lv) {
+    $out = @()
+    foreach ($line in (Read-Text (Join-Path $RuntimeDir "levels/$lv.conf")) -split "`r?`n") {
+        if ($line -match '^[ \t]*#' -or $line.IndexOf("=") -lt 0) { continue }
+        $e = "*"; $l = $line
+        $mm = [regex]::Match($l, '^(claude|gemini):'); if ($mm.Success) { $e = $mm.Groups[1].Value; $l = $l.Substring($mm.Length) }
+        $eq = $l.IndexOf("="); $out += ,@{ e = $e; k = $l.Substring(0, $eq); v = $l.Substring($eq + 1) }
+    }
+    return ,$out
+}
+# write a level's values into config text, except the kept keys
+function Set-LevelText([string]$text, [string]$lv, [string[]]$keep) {
+    foreach ($x in (Get-LevelLines $lv)) {
+        if ($keep -ccontains $x.k) { continue }
+        if ($x.e -ne "*") {
+            $role = $x.k.Split(".")[0]
+            if ((Get-C (ConvertFrom-ConfText $text) "$role.engine") -cne $x.e) { continue }
+        }
+        $text = Set-ConfText $text $x.k $x.v
+    }
+    return (Set-ConfText $text "quality.level" $lv)
+}
+
 function Invoke-InitConfig {
     $o = Get-Opts $Rest
     $preset = "C"; if ($o.ContainsKey("preset")) { $preset = $o["preset"].ToUpper() }
+    $level = Get-OptValue $o "level"; if ($level -eq "") { $level = "balanced" }
     $src = Join-Path $RuntimeDir "presets/$preset.conf"
     if (-not (Test-Path $src)) { Fail "unknown preset $preset (A, B or C)" }
+    if (($Levels + @("custom")) -cnotcontains $level) { Fail "unknown level $level (economy, balanced, quality or custom)" }
     if ((Test-Path $ConfPath) -and -not $o.ContainsKey("force")) { Fail ".agents/gsd-hyb/config exists. Use --force to replace it." }
-    Write-Text $ConfPath (Read-Text $src)
-    Write-Host "config written from preset $preset -> .agents/gsd-hyb/config"
+    $text = Read-Text $src
+    if ($level -cne "custom") { $text = Set-LevelText $text $level @() }
+    Write-Text $ConfPath $text
+    Write-Host "config written from preset $preset, quality level $level -> .agents/gsd-hyb/config"
 }
 
 function Invoke-Set {
     if (-not (Test-Path $ConfPath)) { Fail "no config yet: run init-config first" }
     $text = Read-Text $ConfPath
+    $keys = @(); $lv = ""; $note = ""
     foreach ($pair in $Rest) {
         $eq = $pair.IndexOf("=")
         if ($eq -lt 1) { Fail "expected key=value, got '$pair'" }
         $k = $pair.Substring(0, $eq).Trim(); $v = $pair.Substring($eq + 1).Trim()
-        $pattern = "(?m)^" + [regex]::Escape($k) + "=.*$"
-        if ($text -match $pattern) { $text = [regex]::Replace($text, $pattern, ("$k=$v" -replace '\$', '$$$$')) }
-        else { $text = $text.TrimEnd() + "`n$k=$v`n" }
+        $text = Set-ConfText $text $k $v
+        if ($k -ceq "quality.level") { $lv = $v } else { $keys += $k }
     }
-    $tmpConf = [ordered]@{}
-    foreach ($line in $text -split "`r?`n") {
-        $l = $line.Trim(); if ($l -eq "" -or $l.StartsWith("#")) { continue }
-        $eq = $l.IndexOf("="); if ($eq -gt 0) { $tmpConf[$l.Substring(0, $eq).Trim()] = $l.Substring($eq + 1).Trim() }
+    # quality level: a new level writes its values (except keys given in this call); a hand-set
+    # value of the current level makes it custom; a new engine takes the level's model for it
+    $cur = Get-C (ConvertFrom-ConfText $text) "quality.level"
+    if ($lv -ne "") {
+        if (($Levels + @("custom")) -cnotcontains $lv) { Fail "quality.level must be economy, balanced, quality or custom (got '$lv')" }
+        if ($lv -cne "custom") { $text = Set-LevelText $text $lv $keys }
+    } elseif ($Levels -ccontains $cur) {
+        $lk = @((Get-LevelLines $cur) | ForEach-Object { $_.k })
+        foreach ($k in $keys) {
+            if ($k.EndsWith(".engine")) { continue }
+            if ($lk -ccontains $k) { $text = Set-ConfText $text "quality.level" "custom"; $note = "quality.level is now custom ($k set by hand)"; break }
+        }
+        if ($note -eq "" -and @($keys | Where-Object { $_.Contains(".engine") }).Count -gt 0) { $text = Set-LevelText $text $cur $keys }
     }
-    $err = Test-Conf $tmpConf
+    $err = Test-Conf (ConvertFrom-ConfText $text)
     if ($err.Count -gt 0) { Fail ("invalid config, nothing changed:`n  " + ($err -join "`n  ")) }
     Write-Text $ConfPath $text
     Write-Host "config updated."
+    if ($note -ne "") { Write-Host $note }
 }
 
 function Copy-Runtime {
@@ -834,6 +925,7 @@ function Invoke-Status {
     $conf = Read-Conf $ConfPath
     Write-Host "preset: $(Get-C $conf 'preset')   claude.billing: $(Get-C $conf 'claude.billing')   gemini.billing: $(Get-C $conf 'gemini.billing')"
     Write-Host "recommended chat model: $(Get-C $conf 'chat.recommended')"
+    Write-Host "quality level: $(Get-C $conf 'quality.level')   plan_check: $(Get-C $conf 'plan_check') (retries: $(Get-C $conf 'plan_check.retries'))"
     Write-Host "profiles: $(Join-Commas (Get-ProfAllowed $conf))   default: $(Get-ProfDefault $conf)"
     Write-Host (Get-Table $conf)
 }
@@ -1043,13 +1135,14 @@ function Invoke-Cleanup {
 
 # ------------------------------------------------------------------ claude-run
 
-function Invoke-ClaudeOnce([string]$exe, [string[]]$cliArgs, [string]$promptFile, [string]$billing) {
+function Invoke-ClaudeOnce([string]$exe, [string[]]$cliArgs, [string]$promptFile, [string]$billing, [string]$cwd) {
+    if ($cwd -eq "") { $cwd = $Root }
     $outF = [IO.Path]::GetTempFileName(); $errF = [IO.Path]::GetTempFileName()
     $saved = $env:ANTHROPIC_API_KEY
     try {
         if ($billing -eq "api") { $env:ANTHROPIC_API_KEY = $env:GSD_HYB_ANTHROPIC_API_KEY }
         else { Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue }
-        $p = Start-Process -FilePath $exe -ArgumentList $cliArgs -NoNewWindow -Wait -PassThru `
+        $p = Start-Process -FilePath $exe -ArgumentList $cliArgs -NoNewWindow -Wait -PassThru -WorkingDirectory $cwd `
             -RedirectStandardInput $promptFile -RedirectStandardOutput $outF -RedirectStandardError $errF
         return @{ code = $p.ExitCode; out = (Read-Text $outF); err = (Read-Text $errF) }
     } finally {
@@ -1061,15 +1154,17 @@ function Invoke-ClaudeOnce([string]$exe, [string[]]$cliArgs, [string]$promptFile
 function Invoke-ClaudeRun {
     $o = Get-Opts $Rest
     $role = $o["role"]
-    if ($Roles -notcontains $role) { Write-Host "status: error"; Write-Host "error: --role must be one of $($Roles -join ', ')"; exit 1 }
+    if (($Roles + $ExtraRoles) -notcontains $role) { Write-Host "status: error"; Write-Host "error: --role must be one of $(($Roles + $ExtraRoles) -join ', ')"; exit 1 }
     $conf = Read-Conf $ConfPath
-    if ((Get-C $conf "$role.engine") -ne "claude") { Write-Host "status: error"; Write-Host "error: role $role is not routed to claude in .agents/gsd-hyb/config"; exit 1 }
+    if (-not (Test-RoleEnabled $conf $role)) { Write-Host "status: error"; Write-Host "error: role $role is off in .agents/gsd-hyb/config"; exit 1 }
+    if ((Get-RoleEngine $conf $role) -ne "claude") { Write-Host "status: error"; Write-Host "error: role $role is not routed to claude in .agents/gsd-hyb/config"; exit 1 }
     $exe = (Get-Command claude -ErrorAction SilentlyContinue)
     if (-not $exe) { Write-Host "status: error"; Write-Host "error: the claude CLI is not installed or not on PATH"; exit 1 }
 
     $model = Get-C $conf "$role.model"; $effort = Get-C $conf "$role.effort"
     $perm = Get-C $conf "claude.permission.readonly"
     if ($CodeRoles -contains $role) { $perm = Get-C $conf "claude.permission.code" }
+    if ($role -eq "acceptance") { $perm = "dontAsk" }   # sandboxed: it may read and write only its own folder
     $billingMode = Get-C $conf "claude.billing"
     $phase = [string]$o["phase"]; $plan = [string]$o["plan"]; $dbg = [string]$o["debug-state"]
     $mode = [string]$o["mode"]
@@ -1078,11 +1173,13 @@ function Invoke-ClaudeRun {
     # Strict arguments: claude-run builds the prompt itself, so a wrong call must fail before any tokens are spent.
     $usage = @{
         researcher = "claude-run --role researcher --phase <N>   |   claude-run --role researcher --mode map"
-        planner    = "claude-run --role planner --phase <N> [--mode gaps]"
+        planner    = "claude-run --role planner --phase <N> [--mode gaps|fix]"
         executor   = "claude-run --role executor --phase <N> --plan .gsd/phases/<N>/<n>-PLAN.md"
         verifier   = "claude-run --role verifier --phase <N>"
         debugger   = "claude-run --role debugger [--debug-state .gsd/DEBUG.md]"
         escalation = "claude-run --role escalation --phase <N>   |   claude-run --role escalation --debug-state .gsd/DEBUG.md"
+        acceptance = "claude-run --role acceptance --phase <N>"
+        reviewer   = "claude-run --role reviewer --phase <N>"
     }[$role]
     $argErr = @()
     foreach ($k in $o.Keys) {
@@ -1098,14 +1195,14 @@ function Invoke-ClaudeRun {
             if ($mode -eq "research" -and $phase -eq "") { $argErr += "--phase is required" }
         }
         "planner" {
-            if (@("standard", "gaps") -notcontains $mode) { $argErr += "--mode must be standard or gaps" }
+            if (@("standard", "gaps", "fix") -notcontains $mode) { $argErr += "--mode must be standard, gaps or fix" }
             if ($phase -eq "") { $argErr += "--phase is required" }
         }
         "executor" {
             if ($phase -eq "") { $argErr += "--phase is required" }
             if ($plan -eq "") { $argErr += "--plan is required" } elseif (-not (Test-Path (Join-Path $Root $plan))) { $argErr += "plan file not found: $plan" }
         }
-        "verifier" { if ($phase -eq "") { $argErr += "--phase is required" } }
+        { @("verifier", "acceptance", "reviewer") -ccontains $_ } { if ($phase -eq "") { $argErr += "--phase is required" } }
         "escalation" { if ($phase -eq "" -and -not $o.ContainsKey("debug-state")) { $argErr += "--phase or --debug-state is required" } }
     }
     if ($argErr.Count -eq 0 -and $phase -ne "" -and -not ($role -eq "researcher" -and $mode -eq "map")) {
@@ -1124,9 +1221,17 @@ function Invoke-ClaudeRun {
     if ($profs.error -ne "") { Write-Host "status: error"; Write-Host "error: $($profs.error)"; exit 1 }
     $profList = ($profs.list -join ",")
     if ($dbg -eq "") { $dbg = ".gsd/DEBUG.md" }
+    if ($role -eq "reviewer" -and (Get-C $conf "reviewer") -cne "all") {
+        $want = @((Get-C $conf "reviewer") -split ',')
+        if (@($profs.list | Where-Object { $want -ccontains $_ }).Count -eq 0) {
+            Write-Host "gsd-hyb > reviewer: no plan of phase $phase has a profile in reviewer=$(Get-C $conf 'reviewer'): skipped, no tokens used"
+            Write-Host "----"; Write-Host "status: skipped"; exit 0
+        }
+    }
 
     $vars = @{ PHASE = $phase; PLAN = $plan; MODE = $mode; DEBUG_STATE = $dbg }
-    $prompt = (Read-Text (Join-Path $RuntimeDir "prompts/_common.md")) + (Read-Text (Join-Path $RuntimeDir "prompts/$role.md"))
+    if ($ExtraRoles -ccontains $role) { $prompt = Read-Text (Join-Path $RuntimeDir "prompts/$role.md") }
+    else { $prompt = (Read-Text (Join-Path $RuntimeDir "prompts/_common.md")) + (Read-Text (Join-Path $RuntimeDir "prompts/$role.md")) }
     $prompt += Get-ProfilePrompt $conf $role $profs.list
     foreach ($k in $vars.Keys) { $prompt = $prompt.Replace("{{" + $k + "}}", $vars[$k]) }
     if ($env:GSD_HYB_DRY_RUN) {
@@ -1143,6 +1248,17 @@ function Invoke-ClaudeRun {
     $cliArgs = @("-p", "--model", $model, "--effort", $effort, "--output-format", "json",
                  "--permission-mode", $perm, "--no-session-persistence")
     $budget = Get-C $conf "claude.max_budget_usd"
+    $sb = ""
+    if ($role -eq "acceptance") {
+        # sandbox: a folder with SPEC, ROADMAP and the phase's plans only, so the code cannot be read
+        $sb = Join-Path ([IO.Path]::GetTempPath()) ("gsd-hyb-acceptance-" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Force -Path (Join-Path $sb ".gsd/phases/$phase") | Out-Null
+        foreach ($c in @("SPEC.md", "ROADMAP.md")) {
+            $src = Join-Path $Root ".gsd/$c"; if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $sb ".gsd/$c") }
+        }
+        foreach ($c in (Get-PhaseFiles $phase '-PLAN\.md$')) { Copy-Item -LiteralPath (Join-Path $Root ".gsd/phases/$phase/$c") -Destination (Join-Path $sb ".gsd/phases/$phase/$c") }
+        $cliArgs += @("--tools", "Read,Write,Edit,Glob,Grep", "--allowedTools", "Write(./**)", "Edit(./**)")
+    }
 
     $limitRx = '(?i)(usage|session|weekly|5-hour)[^.\n]{0,20}limit|limit[^.\n]{0,20}(reached|exceeded)|hit your limit|quota|\b429\b'
     $billing = if ($billingMode -eq "api") { "api" } else { "subscription" }
@@ -1152,7 +1268,7 @@ function Invoke-ClaudeRun {
     $started = Get-Date
     Write-Host "gsd-hyb > claude-run role=$role model=$model effort=$effort permission=$perm billing=$billing profile=$profList"
     $a = $cliArgs; if ($billing -eq "api" -and $budget) { $a += @("--max-budget-usd", $budget) }
-    $r = Invoke-ClaudeOnce $exe.Source $a $promptFile $billing
+    $r = Invoke-ClaudeOnce $exe.Source $a $promptFile $billing $sb
     $j = $null; try { $j = $r.out | ConvertFrom-Json } catch { }
     $isErr = ($r.code -ne 0) -or ($null -eq $j) -or ($j.is_error -eq $true)
     $errText = ""
@@ -1163,7 +1279,7 @@ function Invoke-ClaudeRun {
             Write-Host "gsd-hyb > subscription limit reached: retrying the same call with API billing"
             $billing = "api"
             $a = $cliArgs; if ($budget) { $a += @("--max-budget-usd", $budget) }
-            $r = Invoke-ClaudeOnce $exe.Source $a $promptFile "api"
+            $r = Invoke-ClaudeOnce $exe.Source $a $promptFile "api" $sb
             $j = $null; try { $j = $r.out | ConvertFrom-Json } catch { }
             $isErr = ($r.code -ne 0) -or ($null -eq $j) -or ($j.is_error -eq $true)
             $errText = ""; if ($isErr) { if ($j) { $errText = [string]$j.result } else { $errText = ($r.err + " " + $r.out).Trim() } }
@@ -1171,6 +1287,16 @@ function Invoke-ClaudeRun {
     }
     Remove-Item -Force $promptFile -ErrorAction SilentlyContinue
     $secs = [int]((Get-Date) - $started).TotalSeconds
+    if ($sb -ne "") {
+        # bring back only what the acceptance role may write; old checks are replaced
+        $sd = Join-Path $sb ".gsd/phases/$phase"; $pd = Join-Path $Root ".gsd/phases/$phase"
+        if (Test-Path -LiteralPath (Join-Path $sd "ACCEPTANCE.md") -PathType Leaf) { Copy-Item -LiteralPath (Join-Path $sd "ACCEPTANCE.md") -Destination (Join-Path $pd "ACCEPTANCE.md") -Force }
+        if (Test-Path -LiteralPath (Join-Path $sd "checks") -PathType Container) {
+            if (Test-Path -LiteralPath (Join-Path $pd "checks")) { Remove-Item -LiteralPath (Join-Path $pd "checks") -Recurse -Force }
+            Copy-Item -LiteralPath (Join-Path $sd "checks") -Destination (Join-Path $pd "checks") -Recurse
+        }
+        Remove-Item -LiteralPath $sb -Recurse -Force -ErrorAction SilentlyContinue
+    }
 
     $used = @(); $cost = ""
     if ($j) {
@@ -1213,11 +1339,24 @@ function Invoke-ClaudeRun {
             "planner"    { $msg = "docs(phase-$phase): create execution plans"; $paths += ".gsd/STATE.md" }
             "verifier"   { $msg = "docs(phase-$phase): verification report" }
             "executor"   { $msg = "docs(phase-$phase): plan summary" }
+            "acceptance" { $msg = "docs(phase-$phase): acceptance criteria" }
+            "reviewer"   { $msg = "docs(phase-$phase): quality review" }
             default      { $msg = "docs(phase-$phase): $role report" }
         }
         $c = Save-GsdArtifacts $paths $msg
         if ($c) { Write-Host "gsd-hyb > $c" }
         foreach ($l in (Get-LintReport $conf $phase).lines) { Write-Host "gsd-hyb > $l" }
+        if ($role -eq "planner" -and (Get-C $conf "plan_check") -ceq "on") {
+            $pc = Invoke-PlanCheckRun $conf $phase
+            foreach ($l in $pc.lines) { Write-Host "gsd-hyb > $l" }
+            if ($pc.retry) {
+                Write-Host "----"; Write-Host $result.Trim()
+                Write-Host "gsd-hyb > plan-check found errors: running the planner once more with --mode fix"
+                $ps = (Get-Process -Id $PID).Path
+                & $ps -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath claude-run --role planner --phase $phase --mode fix
+                exit $LASTEXITCODE
+            }
+        }
     }
     Write-Host "----"
     Write-Host $result.Trim()
@@ -1362,7 +1501,8 @@ function Get-PlanTasks([string]$path) {
                 $t = (Get-Trim $x).Replace('`', ''); if ($t.StartsWith("./")) { $t = $t.Substring(2) }
                 if ($t -ne "") { $files += $t }
             }
-            $tasks += ,@{ type = $ty; name = $nm; cmd = (Get-VerifyLines (Get-Inner $buf "verify")); files = $files }
+            $hd = ((Get-Inner $buf "done") -match '[^ \t\n]')
+            $tasks += ,@{ type = $ty; name = $nm; cmd = (Get-VerifyLines (Get-Inner $buf "verify")); files = $files; done = $hd }
         }
     }
     return ,$tasks
@@ -1614,15 +1754,20 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
     }
 
     # --- project checks
-    [void]$body.Append("## Project checks (.gsd/checks/)$nl$nl")
+    # --- project checks, then the phase's acceptance checks (written by the acceptance role)
+    foreach ($rdir in @(".gsd/checks", ".gsd/phases/$phase/checks")) {
+    $cd = Join-Path $Root $rdir
+    if ($rdir -cne ".gsd/checks") {
+        if (-not (Test-Path -LiteralPath $cd -PathType Container)) { continue }
+        [void]$body.Append("## Acceptance checks (.gsd/phases/$phase/checks/)$nl${nl}Written from SPEC, ROADMAP and the plans by the acceptance role, which could not see the code.$nl$nl")
+    } else { [void]$body.Append("## Project checks (.gsd/checks/)$nl$nl") }
     $n = 0
-    $cd = Join-Path $Root ".gsd/checks"
     if (Test-Path -LiteralPath $cd -PathType Container) {
         [string[]]$names = @(Get-ChildItem -LiteralPath $cd | ForEach-Object { $_.Name } | Where-Object { $_ -cmatch '\.(sh|py|ps1)$' })
         [Array]::Sort($names, [StringComparer]::Ordinal)
         $py = Get-CheckPython; $psh = Get-CheckPowerShell
         foreach ($f in $names) {
-            $n++; $rel = ".gsd/checks/$f"
+            $n++; $rel = "$rdir/$f"
             $prog = @()
             if ($f -clike "*.sh") { $prog = @("bash", $rel, $phase) }
             elseif ($f -clike "*.py") { if ($py -eq "") { $st.s++; [void]$body.Append("### ${f}: SKIP (no python)$nl$nl"); continue }; $prog = @($py, $rel, $phase) }
@@ -1633,7 +1778,11 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
             & $emit $f "$rel $phase" $r.code $r.out
         }
     }
-    if ($n -eq 0) { [void]$body.Append("None (scripts .sh, .py or .ps1 in .gsd/checks/ run here with the phase number).$nl$nl") }
+    if ($n -eq 0) {
+        if ($rdir -ceq ".gsd/checks") { [void]$body.Append("None (scripts .sh, .py or .ps1 in .gsd/checks/ run here with the phase number).$nl$nl") }
+        else { [void]$body.Append("None.$nl$nl") }
+    }
+    }
 
     # --- write
     $result = if ($st.f -gt 0) { "fail" } else { "pass" }
@@ -1658,6 +1807,90 @@ function Invoke-Precheck {
     if (-not (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$phase") -PathType Container)) { Fail "phase directory not found: .gsd/phases/$phase" }
     Add-UsageSnapshot $phase "precheck" | Out-Null
     foreach ($l in (Invoke-PrecheckRun (Read-Conf $ConfPath) $phase ([int]$to))) { Write-Host $l }
+}
+
+# ---- plan-check: zero-token checks of a phase's plans before /execute
+# the phase's **Profile:** list from ROADMAP.md
+function Get-RoadmapProfiles([string]$phase) {
+    foreach ($ph in (Get-RoadmapPhases)) {
+        if ($ph.num -ceq $phase) { return ,@((($ph.profile -replace '[,\[\]]', ' ').Trim() -split '\s+') | Where-Object { $_ -ne "" }) }
+    }
+    return ,@()
+}
+# writes .gsd/phases/<N>/PLAN-CHECK.md; returns @{ lines; ok; retry }
+function Invoke-PlanCheckRun($conf, [string]$phase) {
+    $dir = Join-Path $Root ".gsd/phases/$phase"
+    $d = Get-ProfDefault $conf; $allowed = Get-ProfAllowed $conf; $rp = Get-RoadmapProfiles $phase
+    $bash = Get-CheckBash
+    $errs = @(); $warns = @(); $np = 0; $nt = 0; $wf = @()
+    foreach ($f in (Get-PhaseFiles $phase '-PLAN\.md$')) {
+        if (Test-Path -LiteralPath (Join-Path $dir ($f.Substring(0, $f.Length - 8) + "-SUMMARY.md")) -PathType Leaf) { continue }
+        $np++
+        $pp = Join-Path $dir $f
+        $w = Get-FrontValue $pp "wave"; $p = Get-FrontValue $pp "profile"
+        if ($w -eq "") { $errs += "${f}: no wave: in the frontmatter" }
+        if ($p -eq "") { if ($d -ceq "auto") { $errs += "${f}: no profile: and project.profile is auto" } }
+        elseif ($allowed -cnotcontains $p) { $errs += "${f}: profile '$p' is not in project.profiles ($(Join-Commas $allowed))" }
+        elseif ($rp.Count -gt 0 -and $rp -cnotcontains $p) { $warns += "${f}: profile '$p' is not on the roadmap's Profile line for phase $phase ($(Join-Commas $rp)): the objective should say why" }
+        $tasks = Get-PlanTasks $pp
+        foreach ($task in $tasks) {
+            foreach ($x in $task.files) {
+                foreach ($e in $wf) { if ($e.w -ceq $w -and $e.x -ceq $x -and $e.f -cne $f) { $errs += "$x is in $($e.f) and $f, both wave ${w}: plans of one wave run in parallel"; break } }
+                $wf += ,@{ w = $w; x = $x; f = $f }
+            }
+            $nt++
+            $tt = "$f / $($task.name)"
+            if ($task.type -clike "*checkpoint*") { continue }
+            if (-not $task.done) { $warns += "${tt}: no <done>" }
+            if ($task.files.Count -eq 0) { $warns += "${tt}: no <files>" }
+            if ($task.cmd.Count -eq 0) { $errs += "${tt}: no <verify>"; continue }
+            $first = $task.cmd[0].ToLowerInvariant(); if ($first.StartsWith("manual:") -or $first.StartsWith("rubric:")) { continue }
+            if (-not $bash) { continue }
+            $cmd = $task.cmd -join "`n"
+            if ((Invoke-Check $bash $cmd 30 "" -SyntaxOnly).code -ne 0) { $errs += "${tt}: <verify> is not valid bash (keep only the command there; the expected result goes in <done>)"; continue }
+            $word = ""; foreach ($l in $task.cmd) { if ($l.Trim() -ne "") { $word = ($l.Trim() -split '\s+')[0]; break } }
+            if ($word -match '[/=\\]') { continue }
+            if ((Invoke-Check $bash ("command -v " + (Get-QuotedSh $word)) 30 "").code -ne 0) { $warns += "${tt}: '$word' is not a command on this machine" }
+        }
+        if ($tasks.Count -eq 0) { $errs += "${f}: no <task> blocks" }
+        if ($tasks.Count -gt 3) { $warns += "${f}: $($tasks.Count) tasks (GSD plans have 2-3)" }
+    }
+    if ($np -eq 0) { $errs += "no plans to check (every *-PLAN.md without a SUMMARY)" }
+    $status = if ($errs.Count -gt 0) { "issues_found" } else { "passed" }
+    # attempt = failed checks in a row; plan_check.retries says how many planner fixes are allowed
+    $md = Join-Path $dir "PLAN-CHECK.md"
+    $attempt = 1
+    if ((Get-FrontValue $md "status") -ceq "issues_found") {
+        $a = Get-FrontValue $md "attempt"; if ($a -match '^[0-9]+$') { $attempt = [int]$a + 1 } else { $attempt = 2 }
+    }
+    $retries = Get-C $conf "plan_check.retries"; if ($retries -eq "") { $retries = "0" }
+    $nl = "`n"
+    $s = "---${nl}phase: $phase${nl}checked: $(Get-NowIso)${nl}status: $status${nl}attempt: $attempt${nl}errors: $($errs.Count)${nl}warnings: $($warns.Count)${nl}---${nl}${nl}"
+    $s += "# Plan check: phase $phase${nl}${nl}$np plan(s), $nt task(s). Errors must be fixed before /execute; warnings are for the${nl}planner to judge.${nl}${nl}## Errors${nl}${nl}"
+    if ($errs.Count -gt 0) { foreach ($x in $errs) { $s += "- $x$nl" } } else { $s += "None.$nl" }
+    $s += "${nl}## Warnings${nl}${nl}"
+    if ($warns.Count -gt 0) { foreach ($x in $warns) { $s += "- $x$nl" } } else { $s += "None.$nl" }
+    Write-Text $md $s
+    $lines = @("plan-check: $np plan(s), $nt task(s), $($errs.Count) error(s), $($warns.Count) warning(s) -> .gsd/phases/$phase/PLAN-CHECK.md")
+    foreach ($x in $errs) { $lines += "  - ERROR $x" }
+    foreach ($x in $warns) { $lines += "  - warning: $x" }
+    $retry = $false
+    if ($errs.Count -gt 0) {
+        if ($attempt -le [int]$retries) {
+            $retry = $true
+            $lines += "next: fix the plans once: run the planner again for phase $phase with the task `"fix the plans; the problems are in .gsd/phases/$phase/PLAN-CHECK.md`", then run plan-check again"
+        } else { $lines += "next: stop before /execute and show these errors to the user (no planner retries left)" }
+    }
+    return @{ lines = $lines; ok = ($errs.Count -eq 0); retry = $retry }
+}
+function Invoke-PlanCheck {
+    $o = Get-Opts $Rest
+    $phase = Get-PhaseArg $o "usage: plan-check --phase <N>"
+    if (-not (Test-Path $ConfPath)) { Fail "no config" }
+    if (-not (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$phase") -PathType Container)) { Fail "phase directory not found: .gsd/phases/$phase" }
+    $r = Invoke-PlanCheckRun (Read-Conf $ConfPath) $phase
+    foreach ($l in $r.lines) { Write-Host $l }
+    if (-not $r.ok) { exit 1 }
 }
 
 # ---- report
@@ -1877,6 +2110,7 @@ switch ($Command) {
     "check-anchors" { Invoke-CheckAnchors }
     "lint-artifacts" { Invoke-LintArtifacts }
     "precheck" { Invoke-Precheck }
+    "plan-check" { Invoke-PlanCheck }
     "report" { Invoke-Report }
     "handoff" { Invoke-Handoff }
     "mark" { Invoke-Mark }
@@ -1890,5 +2124,5 @@ switch ($Command) {
     "sync" { Invoke-Sync }
     "cleanup" { Invoke-Cleanup }
     "claude-run" { Invoke-ClaudeRun }
-    default { Get-Content $PSCommandPath -TotalCount 24 | Select-Object -Skip 1; exit 2 }
+    default { Get-Content $PSCommandPath -TotalCount 25 | Select-Object -Skip 1; exit 2 }
 }

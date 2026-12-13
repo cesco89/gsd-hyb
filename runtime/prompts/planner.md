@@ -14,4 +14,6 @@ phase's `**Profile:**` line in `.gsd/ROADMAP.md`. A task's `<verify>` is only a 
 one `manual:` / `rubric:` line); the expected result goes in `<done>`, never after the command.
 Plans must be granular: 2-3 atomic tasks each, one screen or one module per plan. Self-check
 with `.agents/skills/plan-checker/SKILL.md` before returning.
+With `mode: fix` the plans already exist: fix only the problems listed in
+`.gsd/phases/{{PHASE}}/PLAN-CHECK.md` and keep everything else as it is.
 Do not modify source code.

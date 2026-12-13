@@ -50,3 +50,16 @@ explicit so that every role applies the same one.
   versions, a wrong assumption in the plan itself.
 - If the right fix changes the architecture or a must-have, stop and return `status: escalate`
   with the options and their cost.
+
+## acceptance
+
+- One script per must-have: call the public interface named in SPEC or the plans (function,
+  CLI command, HTTP route) with real inputs and assert exact outputs, plus one invalid input.
+- Never assert only that something runs or returns non-empty output.
+
+## reviewer
+
+- Look for what tests miss: unhandled error paths, inputs the SPEC allows but the code rejects
+  (or the reverse), duplicated logic, names that contradict behaviour, missing tests for a
+  must-have.
+- A must-fix finding names the input that breaks and the expected result.

@@ -128,11 +128,62 @@ by the launch:
 | Escalation | Claude Opus 5.5 · medium | Claude Opus 5.5 · medium | Claude Opus 5.5 · medium |
 | Recommended chat | Gemini 4 Hydrogen (Low) | Gemini 4 Neon (Medium) | Gemini 4 Hydrogen (Low) |
 
+These are the preset files' own values (quality level `custom`). Setup and `init-config` then
+apply the default [quality level](#quality-levels) `balanced`, which moves Claude planning to
+Sonnet 5.5.
+
 **Why C is the default.** A benchmark compared B and C on execution, verification
 and debugging tasks with hidden acceptance tests and planted defects. Quality was the same, and
 C used 25–45% less Gemini quota. A full plan → execute → verify cycle of a small phase used about
 0.2–0.4% of the weekly Gemini quota, plus about 0.35 USD at list price for one Opus planning call
 on the Claude subscription.
+
+### Quality levels
+
+A preset chooses the **engines** (which roles run on Gemini and which on Claude). A **quality
+level** then chooses the models and the plan check, in one step:
+
+| | economy | **balanced** (default) | quality |
+|---|---|---|---|
+| Claude research | Sonnet · medium | Opus · medium | Opus · high |
+| Claude planning | Sonnet · medium | Sonnet · medium | Opus · medium |
+| Claude executor | Haiku · medium | Sonnet · medium | Sonnet · high |
+| Claude verifier, debugger | Sonnet · medium | Sonnet · medium | Opus · medium (verifier), Sonnet · high (debugger) |
+| Claude escalation | Sonnet · high | Opus · medium | Opus · high |
+| Gemini research, planning | `flash` | `pro` | `pro` |
+| Gemini execution, debugging | `flash` | `flash` | `flash` |
+| Gemini verification | `flash` | `flash` | `pro` |
+| Plan check | on, no planner retry | on, one retry | on, one retry |
+| Acceptance, reviewer | off | off | on (Sonnet; reviewer Opus, all profiles) |
+
+The values come from bench 2a ([docs/BENCH-2A.md](docs/BENCH-2A.md)): Sonnet planned as well as
+Opus at 50–60% of the cost; Haiku executes well but writes unusable `<verify>` commands, so it
+never plans; neither model clearly won on escalation, so it stays on Opus from `balanced` up.
+
+- `init-config --preset C` uses `balanced`; `--level economy|balanced|quality|custom` picks another.
+- `set quality.level=<level>` rewrites the values of the table; engines never change.
+- Changing one of those values by hand turns the level into `custom` (the values stay as written).
+  Changing a role's engine under a level gives that role the level's model for the new engine.
+- A config without `quality.level` (gsd-hyb 1.0) works as `custom`, with the plan check off.
+
+### Optional roles: acceptance and reviewer
+
+Two Claude roles can run in `/execute` after the last wave and before the verifier. Both are off
+by default (no tokens) and run through `claude-run`.
+
+- **Acceptance** (`acceptance=on`): writes `.gsd/phases/N/ACCEPTANCE.md` and check scripts in
+  `.gsd/phases/N/checks/` from SPEC, ROADMAP and the plans. It runs in a **sandbox folder** that
+  holds only those files, and Claude's file tools cannot reach outside it, so it cannot see the
+  code it judges. `precheck` runs the scripts, and the verifier treats a failing one as a failing
+  must-have unless it shows that the check is wrong.
+- **Reviewer** (`reviewer=all` or a list of profiles, e.g. `writing,design`): reviews the quality
+  of the executed work (what tests miss) and writes `.gsd/phases/N/REVIEW.md` with `must-fix` and
+  `should-fix` findings. It changes no other file; the verifier confirms each must-fix. For a
+  phase whose plans have none of the listed profiles it returns `status: skipped` without a call.
+
+Keys: `acceptance`, `acceptance.model`, `acceptance.effort`, `reviewer`, `reviewer.model`,
+`reviewer.effort`. The level `quality` turns both on; the others keep them off until a bench shows
+a gain (see [docs/ROADMAP.md](docs/ROADMAP.md), phase 5).
 
 ### Gemini model aliases
 
@@ -214,7 +265,8 @@ language:
 3. **Existing config:** re-apply it (for example after GSD `/update`), change some roles, or start over.
    **Profiles:** proposed from your `SPEC.md` and confirmed by you (see [Profiles](#profiles)). With no
    SPEC yet, `/new-project` asks right after writing it.
-4. **Proposal:** preset C, or B, A, or role-by-role customization.
+4. **Proposal:** preset C, or B, A, or role-by-role customization, then the
+   [quality level](#quality-levels) (`balanced` recommended).
 5. **Role wizard:** for each role, the engine and model, then the effort for Claude roles.
 6. **Code-writing Claude roles** (executor, debugger, escalation): an explicit warning, then the
    permission mode. `auto` is recommended; `bypassPermissions` is only for disposable environments;
@@ -229,7 +281,7 @@ language:
 
 | You type | What happens |
 |----------|--------------|
-| `/plan N` | Research runs only if GSD's discovery level requires it (level 0 skips it). The planner runs on Claude, and the plans are **committed automatically**. |
+| `/plan N` | Research runs only if GSD's discovery level requires it (level 0 skips it). The planner runs on Claude, and the plans are **committed automatically**. With `plan_check=on`, `plan-check` then checks the plans at no token cost; on errors the planner fixes them once (if the level allows), otherwise `/plan` stops before `/execute`. |
 | `/execute N` | One executor subagent per plan, waves without pauses, then the verifier runs automatically. A failure that repeats goes to escalation. At phase close, `cleanup` runs. |
 | `/verify N` | Re-checks a phase. `/execute` already verifies, so this is only for later re-checks. |
 | `/debug <symptom>` | Always delegated to the debugger. Without a symptom, the chat asks for one first. After 3 failed attempts it goes to escalation. |
@@ -252,6 +304,7 @@ Tips:
 | `/gsd-hyb` | Guided setup (see above). |
 | `/gsd-hyb status` | Routing table, billing, recommended chat model. |
 | `/gsd-hyb verify` | Checks that every patch is in place; offers `apply` if not (for example after GSD `/update`). |
+| `/gsd-hyb level` | Shows the quality level and switches it (`economy`, `balanced`, `quality`) after you confirm. |
 | `/gsd-hyb profile` | Shows the project's profiles, proposes changes from `SPEC.md`, and sets them after you confirm. |
 | `/gsd-hyb report` | Cost, quota and verification per phase, with advice you can accept one by one. |
 | `/gsd-hyb sync` | Brings `.gsd/` artifacts that subagents wrote in their worktrees into the project. |
@@ -503,7 +556,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `detect [--remote]` | Environment, plans, quotas, key presence, GSD state (`--remote` adds the upstream GSD version and checks its anchors) |
 | `check-anchors [--dir <path>]` | Check that every anchor in `patches.txt` exists exactly once in a GSD tree (default: the project) |
 | `install [--mode fresh\|missing\|overwrite]` | Clone the newest GSD from GitHub into the project |
-| `init-config --preset A\|B\|C [--force]` | Write `.agents/gsd-hyb/config` from a preset |
+| `init-config --preset A\|B\|C [--level L] [--force]` | Write `.agents/gsd-hyb/config` from a preset and a quality level (default `balanced`) |
 | `set key=value …` | Change config values (validated; nothing changes on error) |
 | `apply` | Back up, patch, verify, run GSD validators, auto-restore on failure |
 | `verify` | Check that every patch is in place |
@@ -512,13 +565,16 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `sync` | Bring `.gsd/` artifacts back from subagent worktrees |
 | `lint-artifacts --phase N` | Check that the phase's plans and reports carry a valid `profile:` (run at the end of each wave and after each `claude-run`) |
 | `precheck --phase N [--timeout S]` | Run the phase's verify commands, profile checks and `.gsd/checks/` scripts; write `PRECHECK.md` |
+| `plan-check --phase N` | Check the phase's plans before `/execute` (frontmatter, `<verify>` is valid bash, `<done>`, same-wave file conflicts, roadmap profile); write `PLAN-CHECK.md`; exit 1 on errors. The last line says whether the planner may fix them once |
 | `report [--phase N]` | Cost, quota and verification per phase, then advice |
 | `handoff` | Write `.gsd/HANDOFF.md` for the last verified phase |
 | `mark --phase N [--event name]` | Record a Gemini quota snapshot by hand |
 | `cleanup [--dry-run]` | Sync, remove worktrees that hold nothing new, commit leftover phase artifacts, write the handoff |
-| `claude-run --role <role> [--phase N] [--plan P] [--mode research\|map\|standard\|gaps] [--debug-state F]` | Run a Claude role (called by the workflows) |
+| `claude-run --role <role> [--phase N] [--plan P] [--mode research\|map\|standard\|gaps\|fix] [--debug-state F]` | Run a Claude role (called by the workflows); `acceptance` and `reviewer` too when enabled |
 
-Main config keys: `project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
+Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries` (`0|1`),
+`acceptance` (`on|off`), `reviewer` (`off|all|<profiles>`), `acceptance.model`, `reviewer.model` (and `.effort`),
+`project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
 `chat.recommended`, `gemini.alias.{flash,pro,inherit}`, `claude.billing`,
 `claude.max_budget_usd`, `gemini.billing`, `claude.permission.readonly`,
 `claude.permission.code`, `report.phase_cost_usd`. Roles: `researcher planner executor verifier debugger escalation`.
