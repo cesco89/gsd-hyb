@@ -490,11 +490,16 @@ worktrees() {
     END { if (p != "" && low(p) != low(main) && index(low(p), low(ag)) == 1) print p "\t" b "\t" h }'
 }
 
+# Caches that tools rebuild on their own (Python bytecode, test and linter caches, node_modules,
+# OS files). They differ between worktree and project by nature and are never worth keeping.
+CACHE_RX='(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|node_modules)/|\.py[co]$|(^|/)(\.DS_Store|Thumbs\.db)$'
+
 # wt_changed <worktree>: files the subagent changed relative to the worktree's own HEAD
-# (tracked files modified or deleted, plus untracked files that are not ignored)
+# (tracked files modified or deleted, plus untracked files that are not ignored), without caches
 wt_changed() {
   { git -c core.quotepath=off -C "$1" diff --name-only HEAD 2>/dev/null
-    git -c core.quotepath=off -C "$1" ls-files --others --exclude-standard 2>/dev/null; } | sed '/^$/d' | LC_ALL=C sort -u
+    git -c core.quotepath=off -C "$1" ls-files --others --exclude-standard 2>/dev/null; } | sed '/^$/d' \
+    | LC_ALL=C grep -Ev -e "$CACHE_RX" | LC_ALL=C sort -u
 }
 
 # sync_one <worktree>: bring .gsd/ artifacts written by a subagent into the project. Missing files
@@ -635,8 +640,9 @@ EOF
       print_rec "$rec" "$name"
       kept="$kept
   kept $name -> $reasons"; continue; fi
-    kb="$(du -sk "$p" 2>/dev/null | awk '{print $1}')"; kb="${kb:-0}"
-    if [ $dry -eq 1 ]; then awk -v n="$name" -v k="$kb" 'BEGIN { printf "would remove %s (%.1f MB)\n", n, k / 1024 }'
+    # size in bytes, as PowerShell counts it (du would count disk blocks)
+    kb="$(find "$p" -type f -exec wc -c {} + 2>/dev/null | awk '$2 != "total" { s += $1 } END { printf "%d", s }')"; kb="${kb:-0}"
+    if [ $dry -eq 1 ]; then awk -v n="$name" -v k="$kb" 'BEGIN { printf "would remove %s (%.1f MB)\n", n, k / 1048576 }'
       removed=$((removed + 1)); freed=$((freed + kb)); continue; fi
     if ! git -C "$ROOT" worktree remove --force "$p" >/dev/null 2>&1; then kept="$kept
   kept $name -> git worktree remove failed"; continue; fi
@@ -660,7 +666,7 @@ EOF
   fi
   local nk; nk="$(printf '%s' "$kept" | grep -c 'kept ')"
   awk -v v="$([ $dry -eq 1 ] && echo 'would remove' || echo removed)" -v r="$removed" -v k="$freed" -v nk="$nk" \
-    'BEGIN { printf "gsd-hyb cleanup: %s %d subagent worktree(s), %.1f MB freed; %d kept.\n", v, r, k / 1024, nk }'
+    'BEGIN { printf "gsd-hyb cleanup: %s %d subagent worktree(s), %.1f MB freed; %d kept.\n", v, r, k / 1048576, nk }'
   [ -n "$kept" ] && printf '%s\n' "$kept" | sed '/^$/d'
   return 0
 }

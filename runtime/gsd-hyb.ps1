@@ -857,13 +857,17 @@ function Test-SameFile([string]$a, [string]$b) {
     return ((Get-FileHash $a).Hash -eq (Get-FileHash $b).Hash)
 }
 
+# Caches that tools rebuild on their own (Python bytecode, test and linter caches, node_modules,
+# OS files). They differ between worktree and project by nature and are never worth keeping.
+$CacheRx = '(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|node_modules)/|\.py[co]$|(^|/)(\.DS_Store|Thumbs\.db)$'
+
 # Files the subagent changed in its worktree, relative to the worktree's own HEAD:
-# tracked files modified or deleted, plus untracked files (not ignored). Paths use '/'.
+# tracked files modified or deleted, plus untracked files (not ignored), without caches. Paths use '/'.
 function Get-WtChanged($wt) {
     $list = @()
     $list += Get-GitLines $wt.path @("diff", "--name-only", "HEAD")
     $list += Get-GitLines $wt.path @("ls-files", "--others", "--exclude-standard")
-    return @($list | Sort-Object -Unique)
+    return @($list | Where-Object { $_ -cnotmatch $CacheRx } | Sort-Object -Unique)
 }
 
 # .gsd/ files git ignores (GSD's .gitignore ignores STATE.md, ROADMAP.md, ...). Antigravity copies

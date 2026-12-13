@@ -43,6 +43,10 @@ Differences between the two scripts found by the new parity test:
   definition: ...". Both scripts now send the same prompt.
 
 Other fixes:
+- `cleanup` kept every worktree of a parallel wave because of rebuildable caches (`__pycache__`,
+  `*.pyc`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `node_modules`, `.DS_Store`,
+  `Thumbs.db`): they always differ from the project's copies. `cleanup` and `sync` now ignore them.
+- bash `cleanup` reported disk blocks (`du`) as the size freed; it now counts bytes, like PowerShell.
 - A refused `apply` (patch errors) no longer copies the runtime into `.agents/gsd-hyb/`: it now
   writes nothing, as its message says.
 

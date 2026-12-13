@@ -53,7 +53,7 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a meas
 **Exit:** parity test green on v1.0 behaviour plus the new command. Done 2026-12-13: 28/28 on
 GSD 1.6.0; `detect --remote` gives the same `gsd.upstream_anchors: ok (31 checks)` in both scripts.
 
-## Phase 1 — Antigravity spike (run by the user in the IDE) — done, S7 open
+## Phase 1 — Antigravity spike (run by the user in the IDE) — done
 
 | Id | Question | Decides |
 |----|----------|---------|
@@ -78,7 +78,7 @@ Deliverable from us: a minimal agent file, a scratch project and a step-by-step 
 | S4 | No separate image bucket: images use the normal Gemini quota. One image subagent: about 0.6% of the 5 h bucket. The weekly readings were noisy (they lag by one step). Images cost about as much as a short subagent. | Affordable. Measure precisely with `report` in phase 6. |
 | S5 | **3/3 correct**: the agent read the plan, found `profile: writing`, ignored the config default (`code`) and followed the right section. It also read the config needlessly. | **Dynamic profiles confirmed** for Gemini roles. The block should read the config only when the plan has no `profile:`. |
 | S6 | A subagent can read **everything**: files ignored by git, files outside the project, files in the home folder. `read_file` needs absolute paths. There were no permission prompts. | Acceptance criteria **cannot be hidden by location**. Phase 5 changes: see below. |
-| S7 (new) | **No worktree was created** for any of the 8 subagents: they worked in the main workspace. On 2026-12-12 every subagent got its own worktree. | To check in a real GSD `/execute` with parallel executors. Executors running at the same time in one tree can collide on `git commit` (`index.lock`), and `sync`/`cleanup` may no longer be needed. |
+| S7 (new) | Answered on 2026-12-13 with a real `/execute` (3 parallel executors, Hydrogen Low chat). GSD's workflow picks `Workspace: branch` for a wave of 2+ plans, so each executor got a worktree; a single subagent uses `share`, which is why the earlier spike saw none. The verifier (`share`) still got a worktree. The chat merged the three branches itself, with no `index.lock` errors; tests passed; 3% of the 5-hour Gemini quota. `cleanup` kept all four worktrees because of `__pycache__` files. | `sync`/`cleanup` stay. Fixed: `cleanup` and `sync` ignore rebuildable caches; bash measures worktree size in bytes, as PowerShell does. |
 
 ## Phase 2 — Bench extension
 

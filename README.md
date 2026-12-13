@@ -345,7 +345,13 @@ and ignored files into it and never removes it. A subagent sometimes writes its 
 - every file the subagent changed exists identically in the project. These do not count as
   changes:
   - the copies Antigravity made when the worktree was created, if the project has a newer version;
-  - files identical to the version committed in the project.
+  - files identical to the version committed in the project;
+  - caches that tools rebuild (`__pycache__`, `*.pyc`, `.pytest_cache`, `.mypy_cache`,
+    `.ruff_cache`, `.tox`, `node_modules`, `.DS_Store`, `Thumbs.db`).
+
+GSD's `/execute` runs a wave of two or more plans in `branch` mode: each executor works in its
+own worktree and the chat merges the branches at the end of the wave. A single subagent usually
+works in the project itself.
 
 Any other worktree is kept, and the reason is printed (for example
 `has changes not present in the project: src/app.py`). `cleanup --dry-run` shows what would
