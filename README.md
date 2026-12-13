@@ -12,9 +12,14 @@ in a project and makes each GSD role run on a model you choose:
 - **Claude roles** run through the Claude Code CLI (`claude -p`), on your Claude plan or API key.
   They never use Antigravity's own Claude quota.
 
-The default (**preset C**) is tuned to save tokens. Claude Opus does the rare, reasoning-heavy work:
-research, planning and blocking bugs. Gemini flash does the frequent work: execution, verification
-and debugging. A cheap Gemini model in the chat only coordinates.
+The default (**preset C**, quality level **balanced**) is tuned to save tokens. Claude does the
+rare, reasoning-heavy work: Opus for research and blocking bugs, Sonnet for planning. Gemini flash
+does the frequent work: execution, verification and debugging. A cheap Gemini model in the chat
+only coordinates, and scripts do every step that has an objective answer, at no token cost.
+
+**Version 1.1.0** adds profiles for non-code work (writing, research, data, design), quality
+levels, token-free checks (`plan-check`, `precheck`), per-phase reports, optional acceptance and
+reviewer roles, and an image agent. See [CHANGELOG.md](CHANGELOG.md).
 
 All file changes are made by two bundled scripts with the same behaviour, `gsd-hyb.ps1` and
 `gsd-hyb.sh`. They validate the configuration, back up every file before writing, verify the
@@ -27,6 +32,7 @@ result and roll back on failure.
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Quick start](#quick-start)
+- [How it runs: diagrams](#how-it-runs-diagrams)
 - [Roles and presets](#roles-and-presets)
 - [Profiles](#profiles)
 - [What the setup asks](#what-the-setup-asks)
@@ -103,6 +109,134 @@ by the launch:
 ▶ planner → Claude Opus 5.5 (Medium) · claude -p
 ▶ gsd-executor → Gemini 4 Hydrogen (High) [flash]
 ```
+
+---
+
+## How it runs: diagrams
+
+Four views of the same machinery: the setup, the life of a phase, what a Claude call does, and
+which engine runs each role. Names in `code` are commands, files or config keys; the sections
+below explain each one.
+
+### 1. Setup (`/gsd-hyb`)
+
+```mermaid
+flowchart TD
+    A["/gsd-hyb in the Antigravity chat"] --> B["detect: shells, GSD version, claude CLI and login"]
+    B --> C{"GSD installed?"}
+    C -- no --> D["install GSD 1.6.0 from upstream"]
+    C -- yes --> E{"config exists?"}
+    D --> E
+    E -- yes --> F["keep, change or start again"]
+    E -- no --> G["profiles proposed from SPEC.md<br/>(code, writing, research, data, design)"]
+    F --> G
+    G --> H["preset C proposed<br/>(or B, A, or role by role)"]
+    H --> I["quality level<br/>economy / balanced / quality"]
+    I --> J{"design profile?"}
+    J -- yes --> K["artist on or off<br/>(Pillow check, Git LFS tip)"]
+    J -- no --> L["billing: Claude plan or API key<br/>(presence check only)"]
+    K --> L
+    L --> M["summary: you confirm"]
+    M --> N["init-config + set: .agents/gsd-hyb/config"]
+    N --> O["apply: back up, insert marked blocks,<br/>generate agents and rule, verify"]
+    O --> P{"verify ok?"}
+    P -- no --> Q["roll back from the backup"]
+    P -- yes --> R["open a new chat: the rule loads"]
+```
+
+### 2. Life of a phase
+
+```mermaid
+flowchart TD
+    S["/plan N"] --> R1{"research needed?"}
+    R1 -- yes --> R2["researcher<br/>Claude via claude-run"]
+    R1 -- no --> P1
+    R2 --> P1["planner<br/>Claude via claude-run (or Gemini subagent)"]
+    P1 --> PC["plan-check: frontmatter, verify commands,<br/>files per wave, profile (no tokens)"]
+    PC --> PC2{"errors?"}
+    PC2 -- "yes, retry left" --> P1
+    PC2 -- "yes, no retry left" --> STOP["stop: the chat reports the errors"]
+    PC2 -- no --> X["/execute N"]
+    X --> W["next wave: plans with no SUMMARY yet"]
+    W --> RT{"plan's agent"}
+    RT -- "default" --> EX["executor<br/>Gemini subagent, one worktree per plan"]
+    RT -- "agent: artist" --> AR["gsd-hyb-artist<br/>Gemini subagent with generate_image"]
+    EX --> CW["end of wave: sync .gsd artifacts,<br/>lint-artifacts, commit"]
+    AR --> CK{"checkpoint?"}
+    CK -- yes --> U["you approve or ask for changes"]
+    U --> AR
+    CK -- no --> CW
+    CW --> W2{"plans left?"}
+    W2 -- yes --> W
+    W2 -- no --> AC{"acceptance on?"}
+    AC -- yes --> AC1["acceptance: Claude in a sandbox,<br/>sees SPEC, ROADMAP, plans only;<br/>writes checks/"]
+    AC -- no --> RV
+    AC1 --> RV{"reviewer on for<br/>these profiles?"}
+    RV -- yes --> RV1["reviewer: Claude writes REVIEW.md"]
+    RV -- no --> PR
+    RV1 --> PR["precheck: verify commands, profile checks,<br/>project and acceptance checks → PRECHECK.md"]
+    PR --> V["verifier: must-haves, citing PRECHECK.md"]
+    V --> V1{"result"}
+    V1 -- passed --> CL["cleanup: sync, remove worktrees,<br/>commit .gsd/phases, write HANDOFF.md"]
+    V1 -- "gaps found" --> G1{"same must-have failed<br/>after a gap closure?"}
+    G1 -- no --> GP["/plan N --gaps, then /execute N"]
+    G1 -- yes --> ES["escalation: Claude Opus"]
+    ES --> GP
+    CL --> NX["new chat: /resume reads STATE.md and HANDOFF.md"]
+```
+
+`/debug` follows the same pattern: the debugger runs as a subagent, and after 3 failed hypotheses
+(GSD's 3-strike rule) the problem goes to escalation.
+
+### 3. A Claude role: `claude-run`
+
+```mermaid
+flowchart TD
+    A["chat runs: gsd-hyb claude-run --role planner --phase N"] --> B{"arguments valid?<br/>role, phase in ROADMAP, plan file"}
+    B -- no --> B1["status: error + usage line<br/>(no tokens spent)"]
+    B -- yes --> C{"profile resolved and allowed?"}
+    C -- no --> B1
+    C -- yes --> D["prompt = _common.md + prompts/role.md<br/>+ the profile's section for this role"]
+    D --> E["claude -p with the role's model, effort,<br/>permission mode and billing"]
+    E --> F["header: model used, duration, cost;<br/>append to .gsd-hyb/claude-runs.log"]
+    F --> G["commit the phase artifacts<br/>(git commit --only .gsd/phases/N)"]
+    G --> H{"planner and plan_check=on?"}
+    H -- no --> Z["reply ends with the Return Contract"]
+    H -- yes --> I["plan-check"]
+    I --> J{"errors and retry left?"}
+    J -- yes --> K["re-run the planner once with --mode fix"]
+    K --> I
+    J -- no --> Z
+```
+
+### 4. Who runs each role (preset C, level `balanced`)
+
+```mermaid
+flowchart LR
+    CHAT["Antigravity chat<br/>Gemini 4 Hydrogen Low<br/>coordinates only"]
+    subgraph CL["Claude Code CLI: claude -p, your Claude plan"]
+        RE["researcher · Opus"]
+        PL["planner · Sonnet"]
+        ES["escalation · Opus"]
+        AC["acceptance · Sonnet (optional)"]
+        RV["reviewer · Sonnet or Opus (optional)"]
+    end
+    subgraph GE["Antigravity native subagents: your Google AI plan"]
+        EX["executor · flash"]
+        VE["verifier · flash"]
+        DB["debugger · flash"]
+        AR["artist · flash (optional)"]
+    end
+    subgraph SC["Scripts: no tokens"]
+        T["plan-check · precheck · report<br/>sync · cleanup · commits · asset"]
+    end
+    CHAT -- "claude-run" --> CL
+    CHAT -- "invoke_subagent" --> GE
+    CHAT -- "gsd-hyb.ps1 / gsd-hyb.sh" --> SC
+```
+
+Every assignment can be changed with `set` or `/gsd-hyb`. The level `quality` moves Claude
+planning to Opus and Gemini verification to `pro`, and turns on acceptance and the reviewer (Opus).
 
 ---
 
@@ -648,6 +782,10 @@ Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries`
   bible; it was measured on one sample in the spike, not yet on a full set.
 - `sync` does not copy images an artist left uncommitted in a worktree; `cleanup` keeps such a
   worktree and reports it, so nothing is lost. The artist commits each task.
+- The `acceptance` and `reviewer` roles (on only at the `quality` level) are covered by the parity
+  test and by a benchmark, not yet by a full run in the IDE.
+- `spec-review` (a Claude pass over SPEC.md before the roadmap) is not implemented; it waits for a
+  measurement that shows fewer gap closures.
 - Gemini quota per phase is measured from `agy usage` snapshots: it includes any other Gemini use
   in the same period, and `agy` readings can lag by a few minutes.
 

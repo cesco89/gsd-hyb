@@ -5,7 +5,7 @@ Goal: the best trade-off between **result quality** and **token use**, for any k
 
 Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a measurement
 
-Where we are (2026-12-13): phases 0, 1, 2a, 3, 4, 5 and 6 implemented on `dev/v1.1`. Phase 6 passed
+Where we are (2026-12-13): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
 its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Open: bench
 2b (`t4`, Gemini runs from the IDE), an IDE run of acceptance and reviewer (level `quality`),
 phase 7 and phase 8.
@@ -257,9 +257,10 @@ text partly in English, an untracked `__pycache__/`.
 
 ## Phase 8 — Release
 
-- [~] README, SKILL.md, CHANGELOG, presets per profile and quality level (updated with each phase).
-- [ ] Tags: `v1.1.0` after phase 3; `v1.2.0` after phases 4-7. Not tagged yet: phases 3-6 are
-      on `dev/v1.1`, unpushed; the global skill is re-installed only at release.
+- [x] `v1.1.0` (2026-12-13): phases 0, 2a and 3-6, released from `dev/v1.1` to `main` and
+      GitHub; README with flow diagrams; CHANGELOG; global skill re-installed.
+- [ ] `v1.2.0`: phase 7, bench 2b, the open items above. Plan and working rules in
+      `docs/NEXT-v1.2.0.md` on branch `dev/v1.2`.
 
 ---
 

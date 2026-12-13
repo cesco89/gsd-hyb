@@ -5,65 +5,11 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## [Unreleased]
 
-### Added (phase 5, part 1)
-- **Quality levels** (`quality.level`: `economy`, `balanced`, `quality`, `custom`), in
-  `runtime/levels/*.conf`. A level sets the role models and the plan check in one step; engines
-  stay as the preset chose them. `init-config --level` (default `balanced`), `set quality.level=`,
-  `/gsd-hyb level`. Changing one of the level's values by hand makes the level `custom`; changing a
-  role's engine takes the level's model for it. Configs without the key work as before.
-- **`plan-check --phase N`** (no tokens): frontmatter, every `<verify>` is valid bash, `<done>` and
-  `<files>` present, files shared by plans of one wave, plan profile against the roadmap's
-  `**Profile:**` line. Writes `.gsd/phases/N/PLAN-CHECK.md` and a `next:` line. Keys `plan_check`
-  (`on|off`) and `plan_check.retries` (`0|1`). With `plan_check=on`, `/plan` gets a plan-check
-  step, and `claude-run --role planner` runs it and, when allowed, re-runs the planner once with
-  the new `--mode fix`.
-- Manifest flag `if:<key>=<value>` (or `if:<key>!=<value>`, true only for a non-empty value): a
-  block is present only while the condition holds.
+## [1.1.0] - 2026-12-13
 
-### Added (phase 5, part 2)
-- **Acceptance role** (`acceptance=on`, Claude only): `claude-run --role acceptance --phase N`
-  runs Claude in a sandbox folder holding only SPEC, ROADMAP and the phase's plans
-  (`--permission-mode dontAsk`, file tools only, writes allowed only there), so it cannot read
-  the code. It writes `ACCEPTANCE.md` and `checks/` scripts, which `precheck` runs in a new
-  section "Acceptance checks".
-- **Reviewer role** (`reviewer=off|all|<profiles>`, Claude only): writes `REVIEW.md` with
-  must-fix and should-fix findings; skipped without a call when no plan of the phase has a listed
-  profile.
-- Both run in `/execute` before the verifier (blocks present only when enabled); the verifier's
-  precheck block and prompt explain how to use `ACCEPTANCE.md` and `REVIEW.md`. Profiles gained
-  `## acceptance` and `## reviewer` sections. Level `quality` turns both on.
-
-### Added (phase 6: images)
-- **Artist** (`artist=on`, `artist.model`): generated agent `gsd-hyb-artist`, Gemini only (its
-  `tools:` list adds `generate_image`; `set` refuses another engine). Plans with `agent: artist`
-  go to it in `/execute`; `plan-check` rejects them while it is off. It works from `ART_BIBLE.md`
-  and approved references, at most 2 regenerations per image.
-- **`asset`** command (`runtime/tools/asset.py`, Python with Pillow, the same program for both
-  scripts): crop or pad, resize and convert a generated image to its `ASSETS.md` size and format.
-- **`assets` check** (design profile): precheck checks every `ASSETS.md` row that is not
-  `planned` for presence, size and format (standard library only).
-- Design profile: `ASSETS.md` table format, `ART_BIBLE.md`, reference approval checkpoint, a
-  `## artist` section, and reference comparison for the verifier.
-
-### Fixed
-- `apply` now copies `levels/` (and `tools/`) into `.agents/gsd-hyb/`: `set quality.level=` failed
-  from the project copy.
-- Chat language (IDE test of phase 6): the chat answered in Italian but kept GSD's English status
-  text. The rule now names the OS language (`{{LANG}}`, e.g. `it-IT`, from `Get-UICulture`; the
-  locale variables outside Windows; `GSD_HYB_LOCALE` overrides it) as the fallback, and asks to
-  translate everything written in chat, GSD's templates included, except commands, paths, keys,
-  code and the `▶` line.
-- `.agents/gsd-hyb/tools/__pycache__/` is in the managed `.gitignore` block: a planner's
-  `<verify>` imported `asset.py` and left the cache untracked.
-
-### Changed
-- From bench 2a ([docs/BENCH-2A.md](docs/BENCH-2A.md)):
-  - `precheck` checks each `<verify>` with `bash -n` first, so a command with prose after it is
-    reported as NOT A COMMAND (bash syntax error), not as FAIL.
-  - Planners take each plan's profile from the phase's `**Profile:**` line in the roadmap and
-    explain any other; `<verify>` holds only commands (or one `manual:` / `rubric:` line).
-  - The escalation prompt checks every part of the symptom before returning `fixed`, and reports
-    causes it should not fix alone in `next:`.
+Profiles for non-code work, quality levels, token-free checks and reports, optional acceptance and
+reviewer roles, and an image agent. Configs written by 1.0 keep working: missing keys behave as
+1.0 did (profile `code`, level `custom`, new roles off).
 
 ### Added
 - **Profiles** (`runtime/profiles/`: `code`, `writing`, `research`, `data`, `design`, plus custom
@@ -103,8 +49,60 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   GSD tree. `detect --remote` runs it against the upstream repository (`gsd.upstream_anchors`).
 - `tests/parity.sh`: runs the PowerShell and bash scripts on two copies of a GSD tree and checks
   that they write identical files and print the same output.
+- **Quality levels** (`quality.level`: `economy`, `balanced`, `quality`, `custom`), in
+  `runtime/levels/*.conf`. A level sets the role models and the plan check in one step; engines
+  stay as the preset chose them. `init-config --level` (default `balanced`), `set quality.level=`,
+  `/gsd-hyb level`. Changing one of the level's values by hand makes the level `custom`; changing a
+  role's engine takes the level's model for it. Configs without the key work as before.
+- **`plan-check --phase N`** (no tokens): frontmatter, every `<verify>` is valid bash, `<done>` and
+  `<files>` present, files shared by plans of one wave, plan profile against the roadmap's
+  `**Profile:**` line. Writes `.gsd/phases/N/PLAN-CHECK.md` and a `next:` line. Keys `plan_check`
+  (`on|off`) and `plan_check.retries` (`0|1`). With `plan_check=on`, `/plan` gets a plan-check
+  step, and `claude-run --role planner` runs it and, when allowed, re-runs the planner once with
+  the new `--mode fix`.
+- Manifest flag `if:<key>=<value>` (or `if:<key>!=<value>`, true only for a non-empty value): a
+  block is present only while the condition holds.
+- **Acceptance role** (`acceptance=on`, Claude only): `claude-run --role acceptance --phase N`
+  runs Claude in a sandbox folder holding only SPEC, ROADMAP and the phase's plans
+  (`--permission-mode dontAsk`, file tools only, writes allowed only there), so it cannot read
+  the code. It writes `ACCEPTANCE.md` and `checks/` scripts, which `precheck` runs in a new
+  section "Acceptance checks".
+- **Reviewer role** (`reviewer=off|all|<profiles>`, Claude only): writes `REVIEW.md` with
+  must-fix and should-fix findings; skipped without a call when no plan of the phase has a listed
+  profile.
+- Both run in `/execute` before the verifier (blocks present only when enabled); the verifier's
+  precheck block and prompt explain how to use `ACCEPTANCE.md` and `REVIEW.md`. Profiles gained
+  `## acceptance` and `## reviewer` sections. Level `quality` turns both on.
+- **Artist** (`artist=on`, `artist.model`): generated agent `gsd-hyb-artist`, Gemini only (its
+  `tools:` list adds `generate_image`; `set` refuses another engine). Plans with `agent: artist`
+  go to it in `/execute`; `plan-check` rejects them while it is off. It works from `ART_BIBLE.md`
+  and approved references, at most 2 regenerations per image.
+- **`asset`** command (`runtime/tools/asset.py`, Python with Pillow, the same program for both
+  scripts): crop or pad, resize and convert a generated image to its `ASSETS.md` size and format.
+- **`assets` check** (design profile): precheck checks every `ASSETS.md` row that is not
+  `planned` for presence, size and format (standard library only).
+- Design profile: `ASSETS.md` table format, `ART_BIBLE.md`, reference approval checkpoint, a
+  `## artist` section, and reference comparison for the verifier.
+
+### Changed
+- From bench 2a ([docs/BENCH-2A.md](docs/BENCH-2A.md)):
+  - `precheck` checks each `<verify>` with `bash -n` first, so a command with prose after it is
+    reported as NOT A COMMAND (bash syntax error), not as FAIL.
+  - Planners take each plan's profile from the phase's `**Profile:**` line in the roadmap and
+    explain any other; `<verify>` holds only commands (or one `manual:` / `rubric:` line).
+  - The escalation prompt checks every part of the symptom before returning `fixed`, and reports
+    causes it should not fix alone in `next:`.
 
 ### Fixed
+- `apply` now copies `levels/` (and `tools/`) into `.agents/gsd-hyb/`: `set quality.level=` failed
+  from the project copy.
+- Chat language (IDE test of phase 6): the chat answered in Italian but kept GSD's English status
+  text. The rule now names the OS language (`{{LANG}}`, e.g. `it-IT`, from `Get-UICulture`; the
+  locale variables outside Windows; `GSD_HYB_LOCALE` overrides it) as the fallback, and asks to
+  translate everything written in chat, GSD's templates included, except commands, paths, keys,
+  code and the `▶` line.
+- `.agents/gsd-hyb/tools/__pycache__/` is in the managed `.gitignore` block: a planner's
+  `<verify>` imported `asset.py` and left the cache untracked.
 Differences between the two scripts found by the new parity test:
 - bash `detect --remote` printed an empty `gsd.upstream_version` when upstream could not be read;
   it now prints `unreachable`, like PowerShell.
@@ -131,3 +129,7 @@ Other fixes:
 Initial release: GSD install, per-role routing (Gemini native subagents / Claude via `claude -p`),
 presets A/B/C (C default), billing setup without handling keys, backups and restore, worktree
 sync and cleanup, GSD-style automatic commits, PowerShell and bash runtimes with identical output.
+
+[Unreleased]: https://github.com/cesco89/gsd-hyb/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/cesco89/gsd-hyb/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/cesco89/gsd-hyb/releases/tag/v1.0.0
