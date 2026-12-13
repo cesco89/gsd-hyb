@@ -114,15 +114,35 @@ by the launch:
 
 ## How it runs: diagrams
 
+Colours mean the same in every diagram:
+
+| Colour | Meaning |
+|---|---|
+| 🟦 blue | a command you type, or a step you take |
+| 🟧 orange | Claude, through `claude -p` (your Claude plan) |
+| 🟪 purple | a Gemini native subagent (your Google AI plan) |
+| 🟩 green | a script step: no tokens |
+| 🟨 yellow | a decision or a check |
+| 🟥 red | a stop, a rollback or an escalation |
+
 ### Setup (`/gsd-hyb`)
 
 ```mermaid
 flowchart LR
-    A["/gsd-hyb"] --> B[detect] --> C{GSD?}
+    A(["/gsd-hyb"]) --> B[detect] --> C{GSD?}
     C -- no --> D[install GSD] --> E
-    C -- yes --> E[wizard] --> F[you confirm] --> G[apply] --> H{verify}
-    H -- ok --> I[new chat]
+    C -- yes --> E([wizard]) --> F([you confirm]) --> G[apply] --> H{verify}
+    H -- ok --> I([new chat])
     H -- fail --> J[roll back]
+
+    classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef check fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
+    classDef stop fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
+    class A,E,F,I you
+    class B,D,G script
+    class C,H check
+    class J stop
 ```
 
 `detect` reads the shells, GSD and the `claude` CLI login. The wizard asks, one question at a
@@ -133,43 +153,76 @@ time: profiles (from SPEC.md), preset, quality level, the artist (design only) a
 
 ```mermaid
 flowchart LR
-    P["/plan N"] --> R[researcher] --> PL[planner] --> PC{plan-check}
+    P(["/plan N"]) --> R[researcher] --> PL[planner] --> PC{plan-check}
     PC -- "errors, 1 retry" --> PL
-    PC -- ok --> X["/execute N"] --> W[wave]
+    PC -- ok --> X(["/execute N"]) --> W{wave}
     W -- plan --> EX[executor]
     W -- "agent: artist" --> AR[artist]
     EX --> E[end of wave]
     AR --> E
     E -- "plans left" --> W
+
+    classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef claude fill:#ffedd5,stroke:#ea580c,stroke-width:2px,color:#7c2d12
+    classDef gemini fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
+    classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef check fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
+    class P,X you
+    class R,PL claude
+    class EX,AR gemini
+    class E script
+    class PC,W check
 ```
 
-Research runs only when GSD asks for it. Researcher and planner run on Claude via `claude-run`;
-`plan-check` costs no tokens. Each plan of a wave goes to a Gemini subagent; the artist stops at
-a checkpoint when you must approve images. The end of a wave syncs `.gsd/` artifacts, runs
-`lint-artifacts` and commits.
+Research runs only when GSD asks for it. `plan-check` costs no tokens. Each plan of a wave goes
+to a Gemini subagent; the artist stops at a checkpoint when you must approve images. The end of a
+wave syncs `.gsd/` artifacts, runs `lint-artifacts` and commits.
 
 ### A phase: verify and close
 
 ```mermaid
 flowchart LR
-    E[waves done] --> A[acceptance] --> RV[reviewer] --> PR[precheck] --> V{verifier}
-    V -- passed --> C[cleanup + handoff] --> N["new chat: /resume"]
-    V -- gaps --> G["/plan N --gaps"]
+    E([waves done]) --> A[acceptance] --> RV[reviewer] --> PR[precheck] --> V{verifier}
+    V -- passed --> C[cleanup + handoff] --> N(["new chat: /resume"])
+    V -- gaps --> G(["/plan N --gaps"])
     G -- "fails again" --> ES[escalation]
+
+    classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef claude fill:#ffedd5,stroke:#ea580c,stroke-width:2px,color:#7c2d12
+    classDef gemini fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
+    classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef stop fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
+    class E,N,G you
+    class A,RV claude
+    class V gemini
+    class PR,C script
+    class ES stop
 ```
 
 Acceptance and reviewer run only when enabled (level `quality`). Acceptance writes checks without
 seeing the code; `precheck` runs every `<verify>` command, the profile's checks and those checks,
 and writes `PRECHECK.md` for the verifier. `cleanup` removes worktrees, commits `.gsd/phases/N`
-and writes `HANDOFF.md`. In `/debug`, 3 failed hypotheses also go to escalation.
+and writes `HANDOFF.md`. Escalation runs on Claude Opus; in `/debug`, 3 failed hypotheses also go
+to it.
 
 ### A Claude role: `claude-run`
 
 ```mermaid
 flowchart LR
-    A[claude-run] --> B{args and profile ok?}
+    A([claude-run]) --> B{args and profile ok?}
     B -- no --> Z[error, no tokens]
-    B -- yes --> C[build prompt] --> D["claude -p"] --> E[log + commit] --> F[Return Contract]
+    B -- yes --> C[build prompt] --> D["claude -p"] --> E[log + commit] --> F([Return Contract])
+
+    classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef claude fill:#ffedd5,stroke:#ea580c,stroke-width:2px,color:#7c2d12
+    classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef check fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
+    classDef stop fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
+    class A,F you
+    class D claude
+    class C,E script
+    class B check
+    class Z stop
 ```
 
 The prompt is `_common.md`, the role's prompt and only the profile section for that role. The log
@@ -180,9 +233,18 @@ re-run it once with `--mode fix`.
 
 ```mermaid
 flowchart LR
-    CH[chat: Hydrogen Low] --> CL["Claude, claude -p:<br/>research, planning, escalation,<br/>acceptance, reviewer"]
-    CH --> GE["Gemini subagents:<br/>execution, verification,<br/>debugging, artist"]
-    CH --> SC["scripts, no tokens:<br/>checks, reports, sync, commits"]
+    CH(["chat: Hydrogen Low"]) --> CL["<b>Claude</b> · claude -p<br/>research, planning, escalation,<br/>acceptance, reviewer"]
+    CH --> GE["<b>Gemini</b> · subagents<br/>execution, verification,<br/>debugging, artist"]
+    CH --> SC["<b>Scripts</b> · no tokens<br/>checks, reports, sync, commits"]
+
+    classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef claude fill:#ffedd5,stroke:#ea580c,stroke-width:2px,color:#7c2d12
+    classDef gemini fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
+    classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    class CH you
+    class CL claude
+    class GE gemini
+    class SC script
 ```
 
 Models: Opus for research and escalation, Sonnet for planning, Gemini `flash` for the subagents.
