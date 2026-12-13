@@ -48,6 +48,13 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
 ### Fixed
 - `apply` now copies `levels/` (and `tools/`) into `.agents/gsd-hyb/`: `set quality.level=` failed
   from the project copy.
+- Chat language (IDE test of phase 6): the chat answered in Italian but kept GSD's English status
+  text. The rule now names the OS language (`{{LANG}}`, e.g. `it-IT`, from `Get-UICulture`; the
+  locale variables outside Windows; `GSD_HYB_LOCALE` overrides it) as the fallback, and asks to
+  translate everything written in chat, GSD's templates included, except commands, paths, keys,
+  code and the `▶` line.
+- `.agents/gsd-hyb/tools/__pycache__/` is in the managed `.gitignore` block: a planner's
+  `<verify>` imported `asset.py` and left the cache untracked.
 
 ### Changed
 - From bench 2a ([docs/BENCH-2A.md](docs/BENCH-2A.md)):

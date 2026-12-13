@@ -53,7 +53,12 @@ invocation. If `project.profile` is `auto`, the profiles are not chosen yet: run
 - **Phase closure:** after a verified phase, run `gsd-hyb cleanup` (brings back subagent `.gsd/`
   artifacts, removes worktrees that hold nothing new, commits leftover `.gsd/phases/` files) and
   suggest a new chat for the next phase. `claude-run` already commits its own phase artifacts.
-- **Language:** talk to the user in the language they use; files stay in English.
+- **Language:** write every chat message in the user's language: the language of their latest
+  message that has real words; when there is none yet, the OS language, `{{LANG}}`. This covers
+  everything you write in chat: status lines, progress notes, summaries, questions, tables, and
+  GSD's English templates (banners, "next steps", checklists), which you translate when you show
+  them. Keep as they are only commands, paths, config keys, code, quoted file contents and the
+  `▶` line. Files stay in English.
 - **Secrets:** never ask for, print or store API keys in chat or in project files.
 
 ## Commands

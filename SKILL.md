@@ -24,7 +24,8 @@ result and roll back automatically on failure. Never edit GSD files by hand in t
    Commands, numbers and option letters (`/gsd-hyb`, `C`, `1`) carry no language: then use the
    language of the user's earlier messages, of the workspace (README, `.gsd/` docs, comments), or
    of the OS locale, and switch as soon as the user writes a real word (e.g. "si" → Italian).
-   Translate the tables' prose too; keep model ids, commands and config keys as they are.
+   Translate the tables' prose too, and GSD's English status text (banners, "next steps");
+   keep model ids, commands, paths and config keys as they are.
 2. **Secrets.** Never ask the user to paste an API key in chat, never print, echo or store a key
    value, never write one to a file. Check presence only (`detect` prints `set` / `unset`).
    If the user pastes a key anyway: do not repeat it, do not use it, tell them to revoke it and

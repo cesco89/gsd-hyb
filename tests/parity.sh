@@ -37,7 +37,7 @@ winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else pr
 PS1_PATH="$(winpath "$RT/gsd-hyb.ps1")"
 
 WORK="$(mktemp -d)"
-export GSD_HYB_NOW="2026-12-13T12:00:00" GSD_HYB_USAGE_FILE=none
+export GSD_HYB_NOW="2026-12-13T12:00:00" GSD_HYB_USAGE_FILE=none GSD_HYB_LOCALE=it-IT
 export GIT_AUTHOR_DATE="2026-12-13T12:00:00" GIT_COMMITTER_DATE="2026-12-13T12:00:00"
 cleanup_work() { if [ "$KEEP" = 1 ]; then echo "kept: $WORK"; else rm -rf "$WORK"; fi; }
 trap cleanup_work EXIT

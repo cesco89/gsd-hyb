@@ -1,2 +1,3 @@
 .gsd-hyb/
 .gsd/HANDOFF.md
+.agents/gsd-hyb/tools/__pycache__/

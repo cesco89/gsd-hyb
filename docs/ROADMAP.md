@@ -5,8 +5,10 @@ Goal: the best trade-off between **result quality** and **token use**, for any k
 
 Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a measurement
 
-Where we are (2026-12-13): phases 0, 1, 2a, 3, 4, 5 and 6 implemented on `dev/v1.1`. Open: bench
-2b (`t4`, Gemini runs from the IDE), IDE runs of phases 3-6, phase 7 and phase 8.
+Where we are (2026-12-13): phases 0, 1, 2a, 3, 4, 5 and 6 implemented on `dev/v1.1`. Phase 6 passed
+its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Open: bench
+2b (`t4`, Gemini runs from the IDE), an IDE run of acceptance and reviewer (level `quality`),
+phase 7 and phase 8.
 
 ---
 
@@ -234,8 +236,14 @@ Status 2026-12-13: implemented: `artist=on` generates `gsd-hyb-artist`; `agent: 
 `/execute`; `asset` command (Pillow; same bytes from both scripts); `assets` precheck check;
 design profile with `ART_BIBLE.md`, reference approval checkpoint and at most 2 regenerations.
 Deferred: `sync` copying uncommitted images from worktrees (`cleanup` already keeps such a
-worktree, and the artist commits each task). Open: the exit check, an IDE run by the user with
-the kit in `../artist-test/`.
+worktree, and the artist commits each task).
+
+Exit check passed 2026-12-13 (IDE run by the user, kit in `../artist-test/`, Hydrogen Low chat,
+`artist.model=flash`): character sheet and style frame approved at the checkpoint, then 5 scenes;
+7 of 7 images judged consistent by the user, verifier 5/5 on every scene, 0 regenerations,
+`assets: PASS` in both phases, every subagent announced and launched. 2 Claude planner runs,
+0.91 USD list price; Gemini quota 6.6% of the 5 h bucket, 2.4% of the week. Found and fixed: chat
+text partly in English, an untracked `__pycache__/`.
 
 ## Phase 7 — Mixed projects
 

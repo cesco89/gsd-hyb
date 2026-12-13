@@ -354,8 +354,17 @@ function Get-Vars($conf) {
     return $v
 }
 
+# the OS display language as a tag like it-IT (GSD_HYB_LOCALE overrides it)
+function Get-OsLanguage {
+    $l = $env:GSD_HYB_LOCALE
+    if (-not $l) { try { $l = (Get-UICulture).Name } catch { $l = "" } }
+    if (-not $l) { $l = "en-US" }
+    return $l
+}
+
 function Expand-Template([string]$text, $vars) {
     foreach ($k in $vars.Keys) { $text = $text.Replace("{{" + $k + "}}", [string]$vars[$k]) }
+    if ($text.Contains("{{LANG}}")) { $text = $text.Replace("{{LANG}}", (Get-OsLanguage)) }
     if ($text -match '\{\{[A-Za-z0-9_.]+\}\}') { throw "unresolved placeholder $($Matches[0])" }
     return $text
 }

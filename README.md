@@ -692,8 +692,8 @@ output and every project file. `detect`, `install`, `sync`, `cleanup` and `claud
 covered: they need the network, Antigravity worktrees or model calls. `claude-run` is covered
 up to the model call: with `GSD_HYB_DRY_RUN=1` it validates its arguments and the profiles, prints
 the prompt it would send and exits. The test also fixes the clock (`GSD_HYB_NOW`), the Gemini quota
-reading (`GSD_HYB_USAGE_FILE=<saved agy usage JSON>`, or `none` to skip snapshots) and git commit
-dates, so logs and `PRECHECK.md` match byte for byte.
+reading (`GSD_HYB_USAGE_FILE=<saved agy usage JSON>`, or `none` to skip snapshots), the OS
+language written into the rule (`GSD_HYB_LOCALE`) and git commit dates, so logs and `PRECHECK.md` match byte for byte.
 
 ---
 

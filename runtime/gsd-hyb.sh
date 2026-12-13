@@ -246,13 +246,30 @@ table() {
   fi
 }
 
-# expand <template file> [KEY=VALUE ...]: config keys, TABLE, PS, SH and the given pairs
+# os_language: the OS display language as a tag like it-IT (GSD_HYB_LOCALE overrides it).
+# On Windows it asks PowerShell, as gsd-hyb.ps1 does; elsewhere it reads the locale variables.
+os_language() {
+  local l="${GSD_HYB_LOCALE:-}"
+  if [ -z "$l" ]; then
+    case "$(uname -s 2>/dev/null)" in
+      MINGW*|MSYS*|CYGWIN*) command -v powershell.exe >/dev/null 2>&1 &&
+        l="$(powershell.exe -NoProfile -Command '(Get-UICulture).Name' 2>/dev/null | tr -d '\r')" ;;
+    esac
+  fi
+  [ -n "$l" ] || l="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+  l="${l%%.*}"; l="${l%%@*}"; l="${l//_/-}"
+  case "$l" in ""|C|POSIX) l="en-US" ;; esac
+  printf '%s' "$l"
+}
+
+# expand <template file> [KEY=VALUE ...]: config keys, TABLE, PS, SH, LANG and the given pairs
 expand() {
   local t k v pair
   t="$(slurp "$1"; printf x)"; t="${t%x}"; shift
   for pair in "$@"; do k="${pair%%=*}"; v="${pair#*=}"; t="${t//"{{$k}}"/$v}"; done
   case "$t" in *"{{TABLE}}"*) [ -n "${TABLE_CACHE:-}" ] || TABLE_CACHE="$(table)"; t="${t//"{{TABLE}}"/$TABLE_CACHE}";; esac
   t="${t//"{{PS}}"/$PS_CMD}"; t="${t//"{{SH}}"/$SH_CMD}"
+  case "$t" in *"{{LANG}}"*) t="${t//"{{LANG}}"/$(os_language)}";; esac
   while IFS= read -r k; do
     [ -n "$k" ] || continue
     case "$t" in *"{{$k}}"*) t="${t//"{{$k}}"/$(get_c "$k")}";; esac
