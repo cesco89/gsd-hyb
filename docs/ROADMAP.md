@@ -133,6 +133,48 @@ Status 2026-12-13: implemented except `spec-review`. Parity test 56/56 (the prof
 compares the prompts of both scripts with `GSD_HYB_DRY_RUN=1`). Open: an IDE run on a real
 project and the bench `t1` re-run.
 
+## Phase 4 — Deterministic checks and metrics — implemented
+
+- [x] `precheck --phase N`: runs the plans' `<verify>` commands, the profiles' `checks` and the
+      scripts in `.gsd/checks/`, writes `.gsd/phases/N/PRECHECK.md`; the verifier cites its PASS
+      results (precheck block in `gsd-verifier`; `claude-run` runs it before a Claude verifier).
+      Commands run in bash from both scripts (Git Bash on Windows), with a timeout.
+- [x] Built-in checks in both scripts: `words`, `headings`, `links`, `banned`
+      (`.gsd/checks/banned.txt`). Project-specific checks are `.sh`, `.py` or `.ps1` scripts in
+      `.gsd/checks/`, called with the phase number.
+- [x] `report`: per phase, Claude runs and cost, escalations, Gemini quota delta (snapshots of
+      `agy usage` taken by the commands that already run for a phase), first-pass verification,
+      gap closures. Moved out: "announcements without launch" needs the Antigravity transcripts;
+      it goes to the bench harness (phase 2a), which already reads them.
+- [x] Advisor: `report` suggests config changes (cheaper planner after 3 first-pass phases,
+      `pro` executor after repeated gap closures, stronger debugger after escalations, low Gemini
+      quota). `/gsd-hyb report` applies only what the user confirms.
+- [x] Optional per-phase cost threshold (`report.phase_cost_usd`) with a warning.
+- [x] `HANDOFF.md` written by `cleanup` at phase close; GSD's `/resume` reads it (block in
+      `resume.md`).
+
+**Exit:** on `t4`, `precheck` catches every planted graph defect.
+
+Status 2026-12-13: implemented; parity test covers precheck (pass, fail, manual, checkpoint,
+timeout, not a command, profile checks, project checks), report with advice and handoff. Open:
+the `t4` exit check (needs the bench project of phase 2a/7) and an IDE run of a full phase.
+
+## Phase 5: Research Decision`): propose profiles, then
+      `set` + `apply`; roadmap phases get their profile. Same block in `/new-milestone`.
+- [x] Brownfield: proposal also uses `.gsd/ARCHITECTURE.md` from `/map`.
+- [x] `lint-artifacts`: plan frontmatter (valid profile), SUMMARY/VERIFICATION declare the profile
+      applied. Run by `close-wave` and after every `claude-run`.
+- [?] Optional `spec-review` (`claude-run --role planner --mode spec-review`): one Opus call per
+      project that checks SPEC for vague or contradictory points and unverifiable success criteria
+      before the roadmap. Kept only if the bench shows fewer gap closures.
+
+**Exit:** parity test, apply/restore on a scratch project, v1.0 configs upgrade cleanly,
+bench `t1` re-run with no regression.
+
+Status 2026-12-13: implemented except `spec-review`. Parity test 56/56 (the profiles scenario
+compares the prompts of both scripts with `GSD_HYB_DRY_RUN=1`). Open: an IDE run on a real
+project and the bench `t1` re-run.
+
 ## Phase 4 — Deterministic checks and metrics
 
 - [ ] `precheck N`: runs the plans' `verify:` commands and the profile's `checks`, writes

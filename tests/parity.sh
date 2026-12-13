@@ -12,7 +12,8 @@
 # Each step runs the same command in two copies of the same project, one per script, then compares
 # exit code, output (timestamps normalized) and every file of the project (timestamps in paths
 # normalized). Not covered: detect, install (network), sync, cleanup (Antigravity worktrees) and
-# claude-run (model calls).
+# claude-run (model calls). Fixed clock, commit dates and Gemini quota readings keep logs and
+# hashes identical between the two copies.
 
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,6 +37,8 @@ winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else pr
 PS1_PATH="$(winpath "$RT/gsd-hyb.ps1")"
 
 WORK="$(mktemp -d)"
+export GSD_HYB_NOW="2026-12-13T12:00:00" GSD_HYB_USAGE_FILE=none
+export GIT_AUTHOR_DATE="2026-12-13T12:00:00" GIT_COMMITTER_DATE="2026-12-13T12:00:00"
 cleanup_work() { if [ "$KEEP" = 1 ]; then echo "kept: $WORK"; else rm -rf "$WORK"; fi; }
 trap cleanup_work EXIT
 
@@ -188,6 +191,171 @@ for d in "$P_PS" "$P_SH"; do sed -i '/^project\.profile/d' "$d/.agents/gsd-hyb/c
 step "legacy config: status" status
 step "legacy config: lint" lint-artifacts --phase 1
 dry_step "legacy config: executor uses code" claude-run --role executor --phase 1 --plan .gsd/phases/1/2-PLAN.md
+
+# ---------------------------------------------------------------- scenario 4: precheck, report, handoff
+echo; echo "scenario 4: metrics"
+P_PS="$WORK/ps4/proj"; P_SH="$WORK/sh4/proj"
+make_project "$P_PS"; make_project "$P_SH"
+USAGE_JSON="$WORK/usage.json"
+printf '%s' '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","remaining_fraction":0.4123456789},{"id":"gemini-5h","remaining_fraction":0.95}]},{"name":"Claude","buckets":[{"id":"3p-weekly","remaining_fraction":1}]}]}}}' > "$USAGE_JSON"
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd/phases/1" "$d/.gsd/checks" "$d/docs"
+  cat > "$d/.gsd/ROADMAP.md" <<'RM'
+# Roadmap
+
+## Phases
+
+### Phase 1: Foundations
+**Profile:** code, writing
+
+### Phase 2: Content
+**Profile:** writing
+
+### Phase 3. Polish
+### Phase 4 - Release prep
+**Profile:** code
+
+### Phase 5: Launch
+**Profile:** writing
+
+---
+RM
+  cat > "$d/.gsd/phases/1/1-PLAN.md" <<'PL'
+---
+phase: 1
+plan: 1
+wave: 1
+profile: code
+---
+
+# Plan 1.1
+
+<task type="auto">
+  <name>Inline command</name>
+  <verify>git rev-parse --is-inside-work-tree</verify>
+</task>
+
+<task type="auto">
+  <name>Fenced command that fails</name>
+  <files>
+    docs/guide.md
+  </files>
+  <verify>
+    ```bash
+    echo "line one"
+    echo "to stderr" >&2
+    printf 'quote " and backslash \\ and $HOME-free text\n'
+    exit 3
+    ```
+  </verify>
+</task>
+
+<task type="auto">
+  <name>Manual check</name>
+  <verify>Manual: compare the colours by eye</verify>
+</task>
+
+<task type="checkpoint:human-verify">
+  <name>Approve the art</name>
+  <verify>open the image</verify>
+</task>
+
+<task type="auto">
+  <name>No verify block</name>
+</task>
+
+<task type="auto">
+  <name>Prose instead of a command</name>
+  <verify>Checkthat the file looks right</verify>
+</task>
+
+<task type="auto">
+  <name>Too slow</name>
+  <verify>`sleep 20`</verify>
+</task>
+PL
+  cat > "$d/.gsd/phases/1/2-PLAN.md" <<'PL'
+---
+phase: 1
+plan: 2
+wave: 1
+profile: writing
+---
+
+<task type="auto"><name>Words</name><files>`./docs/notes.txt`</files><verify>wc -l < docs/notes.txt</verify></task>
+
+<task type="auto">
+  <name>Voice</name>
+  <files>
+    docs/guide.md
+    docs/missing.md
+  </files>
+  <verify>rubric: the voice matches STYLE.md</verify>
+</task>
+PL
+  cat > "$d/docs/guide.md" <<'MD'
+---
+title: "# not a heading"
+---
+# Guide
+
+### Skipped a level
+
+See [notes](notes.txt), [the web](https://example.com), [top](#guide) and [missing](gone.md).
+An image: ![alt](img/missing.png "title") and a root link [root](/docs/notes.txt).
+
+```
+# not a heading [x](nowhere.md)
+```
+
+## Back to two
+This is Very Unique and, obviously, very unique.
+MD
+  printf 'one two  three\nfour\tfive\n' > "$d/docs/notes.txt"
+  printf '# terms\nvery unique\n  Obviously  \n\n' > "$d/.gsd/checks/banned.txt"
+  printf 'echo "phase $1 env $GSD_PHASE"\n' > "$d/.gsd/checks/a-ok.sh"
+  printf 'import sys\nprint("checking phase", sys.argv[1])\nsys.exit(2)\n' > "$d/.gsd/checks/b-fail.py"
+  printf 'not a check\n' > "$d/.gsd/checks/c-readme.md"
+done
+
+step "init-config C" init-config --preset C
+step "set profiles and cost threshold" set project.profiles=code,writing project.profile=code report.phase_cost_usd=0.50
+step "set invalid cost threshold" set report.phase_cost_usd=lots
+step "apply (precheck and resume blocks)" apply
+step "check-anchors" check-anchors
+step "precheck bad args" precheck --phase
+step "precheck missing phase" precheck --phase 7
+step "precheck bad timeout" precheck --phase 1 --timeout 0
+export GSD_HYB_USAGE_FILE="$(winpath "$USAGE_JSON")"
+step "precheck" precheck --phase 1 --timeout 3
+step "mark" mark --phase 1 --event start
+step "mark bad event" mark --phase 1 --event Bad
+for d in "$P_PS" "$P_SH"; do
+  for n in 2 3 4; do mkdir -p "$d/.gsd/phases/$n"; printf -- '---\nphase: %s\nplan: 1\nprofile: code\n---\n' "$n" > "$d/.gsd/phases/$n/1-PLAN.md"; done
+  printf -- '---\nphase: 1\nplan: 3\ngap_closure: true\nprofile: code\n---\n' > "$d/.gsd/phases/1/3-PLAN.md"
+  for n in 1 2 3 4; do printf -- '---\nphase: %s\nstatus: passed\nprofile: code\n---\n' "$n" > "$d/.gsd/phases/$n/VERIFICATION.md"; done
+  printf -- '---\nphase: 4\nplan: 1\nprofile: code\n---\n' > "$d/.gsd/phases/4/1-SUMMARY.md"
+  mkdir -p "$d/.gsd-hyb"
+  printf '2026-12-10T10:00:00\tplanner\tclaude-opus-5-5\tmedium\tsubscription\t40s\t0.34\tok\n' > "$d/.gsd-hyb/claude-runs.log"
+  printf '2026-12-11T10:00:00\tplanner\tclaude-opus-5-5\tmedium\tsubscription\t50s\t0.41\tok\t2\n' >> "$d/.gsd-hyb/claude-runs.log"
+  printf '2026-12-11T11:00:00\tescalation\tclaude-opus-5-5\tmedium\tsubscription\t90s\t0.25\tok\t3\n' >> "$d/.gsd-hyb/claude-runs.log"
+  printf '2026-12-11T12:00:00\tescalation\tclaude-opus-5-5\tmedium\tapi\t70s\t\terror\t4\n' >> "$d/.gsd-hyb/claude-runs.log"
+  printf '2026-12-11T13:00:00\tdebugger\tclaude-opus-5-5\tmedium\tsubscription\t10s\t1.5\tok\t\n' >> "$d/.gsd-hyb/claude-runs.log"
+  printf '2026-12-12T09:00:00\t2\tclaude-planner\t0.900000\t0.300000\n2026-12-12T10:00:00\t2\twave\t0.700000\t0.250000\n2026-12-12T11:00:00\t3\twave\t0.950000\t0.240000\n2026-12-12T12:00:00\t3\tclose\t0.900000\t0.150000\n' >> "$d/.gsd-hyb/usage.log"
+done
+step "report with advice" report
+step "report one phase" report --phase 3
+step "report missing phase" report --phase 9
+for d in "$P_PS" "$P_SH"; do
+  for n in 3 4; do printf -- '---\nphase: %s\nplan: 2\ngap_closure: true\nprofile: code\n---\n' "$n" > "$d/.gsd/phases/$n/2-PLAN.md"; done
+  printf -- '---\nphase: 4\nstatus: gaps_found\nprofile: code\n---\n' > "$d/.gsd/phases/4/VERIFICATION.md"
+done
+step "report after gap closures" report
+step "handoff" handoff
+for d in "$P_PS" "$P_SH"; do mkdir -p "$d/.gsd/phases/5"; printf -- '---\nphase: 5\nplan: 1\nprofile: writing\n---\n' > "$d/.gsd/phases/5/1-PLAN.md"; printf -- '---\nphase: 5\nstatus: passed\n---\n' > "$d/.gsd/phases/5/VERIFICATION.md"; done
+step "handoff at the end of the roadmap" handoff
+export GSD_HYB_USAGE_FILE=none
+step "mark without quota" mark --phase 5
 
 echo
 echo "passed: $PASS  failed: $FAIL"

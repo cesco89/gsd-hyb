@@ -3,6 +3,7 @@ profile: data
 summary: Data analysis and pipelines. Evidence is a re-run from raw data that reproduces the reported numbers.
 artifacts: DATA_DICTIONARY.md
 commit_type: data
+checks:
 ---
 
 # Profile: data

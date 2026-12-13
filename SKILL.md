@@ -8,8 +8,8 @@ description: >-
   work profiles (code, writing, research, data, design) that tell every role how that kind of
   work is done and checked, and subagent-worktree cleanup. Default is the token-optimized preset
   C. Use when the user runs /gsd-hyb, asks to set up or change GSD models or profiles, install
-  GSD, or clean GSD worktrees.
-  Subcommands: /gsd-hyb status | verify | profile | cleanup | sync | restore.
+  GSD, clean GSD worktrees, or asks what GSD phases cost and how to spend less.
+  Subcommands: /gsd-hyb status | verify | profile | report | cleanup | sync | restore.
 ---
 
 # /gsd-hyb
@@ -59,7 +59,8 @@ If the user typed `/gsd-hyb <sub>`, run it directly and report, without the wiza
 | `status` | `HYB status` | Role table and billing. |
 | `verify` | `HYB verify` | If patches are missing (e.g. after GSD `/update`), offer `HYB apply`. |
 | `profile` | see "Choosing profiles" below | Shows the current profiles, proposes new ones from SPEC.md, confirms, then `HYB set`. No `apply` needed: agents read the profiles at run time. |
-| `cleanup` | `HYB cleanup --dry-run`, then `HYB cleanup` after the user confirms | Runs `sync` first, then removes only subagent worktrees that are merged and whose every changed file exists identically in the project (Antigravity copies the project's uncommitted files into each worktree; those do not block). Lists kept ones with the reason. Finally commits GSD files left uncommitted under `.gsd/phases/` (plans, summaries, reports), committing only those paths. |
+| `report` | `HYB report` | Per phase: profiles, plans, gap-closure plans, verification, first pass, Claude runs and cost (list price), escalations, Gemini quota used. Then advice lines. Show the table as is. For each advice line ask whether to apply it; apply only the confirmed ones with `HYB set ...` then `HYB apply`. Never change the config on your own. |
+| `cleanup` | `HYB cleanup --dry-run`, then `HYB cleanup` after the user confirms | Runs `sync` first, then removes only subagent worktrees that are merged and whose every changed file exists identically in the project (Antigravity copies the project's uncommitted files into each worktree; those do not block). Lists kept ones with the reason. Then commits GSD files left uncommitted under `.gsd/phases/` (plans, summaries, reports), committing only those paths, and writes `.gsd/HANDOFF.md` for the next chat. |
 | `sync` | `HYB sync` | Brings `.gsd/` artifacts written by subagents into the project: missing files are copied; a newer rewrite replaces the project's copy after a backup in `.gsd-hyb/sync-backup/`; when the project's copy is newer it reports a conflict and changes nothing. |
 | `restore` | `HYB restore` (last apply) or `HYB restore --all` (back to pre-gsd-hyb files) | Confirm first. The config in `.agents/gsd-hyb/` is kept. |
 
@@ -239,10 +240,11 @@ explicitly for native subagents. Check the quota or billing page after the first
 Show the final table (role, engine, model label, thinking, permission for Claude roles),
 billing per provider, the recommended chat model, and what will change:
 - workflow patches in `.agent/workflows/` (plan, research-phase, map, execute, verify, debug);
-- `model:` lines in `.agents/agents/gsd-*.md`, a profile block in each of them, and a guard in
-  agents routed to Claude;
-- a profile step in `/new-project` (after SPEC.md) and `/new-milestone`;
-- rule `.agents/rules/gsd-hybrid.md` (always on), `PROJECT_RULES.md` section, `.gemini/GEMINI.md` pointer, and `.gsd-hyb/` added to `.gitignore`;
+- `model:` lines in `.agents/agents/gsd-*.md`, a profile block in each of them, a precheck
+  block in the verifier, and a guard in agents routed to Claude;
+- a profile step in `/new-project` (after SPEC.md) and `/new-milestone`; `/resume` reads
+  `.gsd/HANDOFF.md`;
+- rule `.agents/rules/gsd-hybrid.md` (always on), `PROJECT_RULES.md` section, `.gemini/GEMINI.md` pointer, and `.gsd-hyb/` and `.gsd/HANDOFF.md` added to `.gitignore`;
 - `.agents/agents/gsd-hyb-escalation.md`, only when escalation runs on Gemini.
 Backups go to `.gsd-hyb/backups/`. Ask for confirmation.
 
@@ -272,11 +274,19 @@ Tell the user:
 - **Profiles:** which ones are set (or that `/new-project` will ask), and that each plan carries
   its own `profile:`. At the end of each wave `lint-artifacts` reports plans or reports with a
   missing or unknown profile.
+- **Precheck:** before judging a phase, the verifier runs `precheck`: every plan's `<verify>`
+  command plus the profile's checks (word counts, heading levels, local links, banned terms from
+  `.gsd/checks/banned.txt`) and any script in `.gsd/checks/`. It reads the results in
+  `PRECHECK.md` instead of running each command itself, so verification costs fewer tokens.
+- **Report:** `/gsd-hyb report` shows cost, quota and first-pass rate per phase, with advice
+  (e.g. a cheaper planner after 3 first-pass phases). Optional `report.phase_cost_usd` warns when
+  a phase's Claude cost goes above it.
 - **Cycle:** `/plan N` → `/execute N`. `/execute` already verifies the phase at its end, so
   `/verify N` is only needed to re-check later (it costs another verifier run).
 - **Phase close:** after a verified phase merges, `cleanup` removes the merged subagent
-  worktrees (`%USERPROFILE%\.gemini\antigravity\worktrees`). If a subagent's file seems missing,
-  run `sync`.
+  worktrees (`%USERPROFILE%\.gemini\antigravity\worktrees`) and writes `.gsd/HANDOFF.md`. Start
+  the next phase in a new chat with `/resume`: it reads STATE.md and HANDOFF.md, so the chat starts
+  small. If a subagent's file seems missing, run `sync`.
 - **After GSD `/update`**, run `/gsd-hyb` again and choose re-apply: `/update` drops the patches.
 - **Undo:** `/gsd-hyb restore` (last apply) or `restore --all` (original GSD files).
 - Suggest committing `.agents/gsd-hyb/`, `.agents/rules/gsd-hybrid.md` and the patched GSD

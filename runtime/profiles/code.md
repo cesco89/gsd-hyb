@@ -3,6 +3,7 @@ profile: code
 summary: Software. Evidence is a command and its real output (tests, build, lint).
 artifacts:
 commit_type: feat
+checks:
 ---
 
 # Profile: code

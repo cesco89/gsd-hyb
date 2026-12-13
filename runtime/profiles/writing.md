@@ -3,6 +3,7 @@ profile: writing
 summary: Prose (fiction, documentation, scripts, game text). Evidence is objective checks plus a rubric scored with quotations.
 artifacts: STYLE.md, GLOSSARY.md, CONTINUITY.md
 commit_type: content
+checks: words, headings, links, banned
 ---
 
 # Profile: writing
@@ -34,7 +35,7 @@ that justifies it. Three shared files keep the work consistent across plans, age
     "well written" or "engaging" without a rubric and a threshold.
 - One plan covers one coherent unit (a chapter, a section, a set of scenes) and names its files.
 - Each task's `<verify>` is a command when the check is objective (e.g. a word count) or
-  "rubric: <criterion>" when it is a judgement.
+  `rubric: <criterion>` when it is a judgement (precheck leaves those to the verifier).
 
 ## executor
 

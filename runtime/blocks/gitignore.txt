@@ -1,1 +1,2 @@
 .gsd-hyb/
+.gsd/HANDOFF.md

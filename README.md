@@ -36,6 +36,7 @@ result and roll back on failure.
 - [Billing and API keys](#billing-and-api-keys)
 - [Subagent worktrees: sync and cleanup](#subagent-worktrees-sync-and-cleanup)
 - [Automatic commits](#automatic-commits)
+- [Checks, reports and handoff](#checks-reports-and-handoff)
 - [Backups and undo](#backups-and-undo)
 - [Files it touches](#files-it-touches)
 - [Script reference](#script-reference)
@@ -192,7 +193,8 @@ prompt. Changing a profile needs no `apply`.
 
 **Your own profile.** Copy a built-in profile to `.agents/gsd-hyb/profiles/<name>.md`, keep the
 role sections (`## researcher`, `## planner`, `## executor`, `## verifier`, `## debugger`,
-`## escalation`) and add `<name>` to `project.profiles`. `apply` refreshes the built-in files and
+`## escalation`), set its `checks:` line (see [Checks, reports and handoff](#checks-reports-and-handoff))
+and add `<name>` to `project.profiles`. `apply` refreshes the built-in files and
 keeps yours.
 
 ---
@@ -234,7 +236,8 @@ language:
 | `/map` | Codebase mapping, routed to the research role. |
 
 Tips:
-- Start a **new chat per phase**: it keeps the coordinator's context small and cheap.
+- Start a **new chat per phase** with `/resume`: it reads `STATE.md` and the `HANDOFF.md` written
+  at phase close, so the coordinator's context stays small and cheap.
 - Avoid expensive chat models (Carbon cost 5–7x more in the benchmark). The chat model only
   coordinates; it never replaces the subagents' models.
 - If an announcement appears without a launch (a cheap chat model occasionally ends its turn too
@@ -250,8 +253,9 @@ Tips:
 | `/gsd-hyb status` | Routing table, billing, recommended chat model. |
 | `/gsd-hyb verify` | Checks that every patch is in place; offers `apply` if not (for example after GSD `/update`). |
 | `/gsd-hyb profile` | Shows the project's profiles, proposes changes from `SPEC.md`, and sets them after you confirm. |
+| `/gsd-hyb report` | Cost, quota and verification per phase, with advice you can accept one by one. |
 | `/gsd-hyb sync` | Brings `.gsd/` artifacts that subagents wrote in their worktrees into the project. |
-| `/gsd-hyb cleanup` | Dry run first, then removes the subagent worktrees that hold nothing new, and commits leftover GSD phase files. |
+| `/gsd-hyb cleanup` | Dry run first, then removes the subagent worktrees that hold nothing new, commits leftover GSD phase files and writes `.gsd/HANDOFF.md`. |
 | `/gsd-hyb restore` | Undoes the last apply; `restore --all` goes back to the original GSD files. |
 
 ---
@@ -378,6 +382,79 @@ Calls that end with `blocked`, `needs_input`, `checkpoint` or `error` commit not
 
 ---
 
+## Checks, reports and handoff
+
+**Precheck.** Before judging a phase, the verifier runs `precheck --phase N`. For Claude, `claude-run`
+runs it before the call. It writes `.gsd/phases/N/PRECHECK.md` with:
+- every task's `<verify>` command, run from the project root in bash (Git Bash on Windows, for both
+  scripts), with its exit code and the end of its output. The default timeout is 300 s per
+  command. Tasks of type `checkpoint:*` and verify lines starting with `manual:` or `rubric:`
+  are left to the verifier; a line that is not a command shows up as NOT A COMMAND;
+- the checks of the phase's profiles (the `checks:` line of each profile) on the text files listed
+  in the plans' `<files>`:
+
+  | Check | What it does |
+  |-------|--------------|
+  | `words` | Word count per file (information only) |
+  | `headings` | Heading levels must not jump (h1 → h3) |
+  | `links` | Relative Markdown links and images must exist |
+  | `banned` | Terms from `.gsd/checks/banned.txt`, one per line, matched without case |
+
+  Built-in profiles: `writing` uses all four, `research` uses headings, links and words, `design`
+  uses links; `code` and `data` rely on their verify commands;
+- every script in `.gsd/checks/` (`.sh`, `.py`, `.ps1`), run with the phase number as its argument
+  (also in `GSD_PHASE`). Exit code 0 means pass. Use it for project rules, for example a checker
+  that every scene of a game is reachable.
+
+The verifier cites a PASS instead of running the command again, as long as `commit:` in the file
+matches HEAD, and looks into every FAIL. It still judges every must-have itself. Commands cost no
+model tokens, so the verifier spends its tokens on judgement.
+
+**Report.** `report` reads `.gsd/phases/`, `.gsd-hyb/claude-runs.log` and `.gsd-hyb/usage.log`:
+
+```
+phase  profile          plans gaps verification 1st-pass runs     usd esc      5h    week
+1      code,writing         3    1 passed       no          1    0.34   0     2.0     0.6
+2      code                 1    0 passed       yes         1    0.41   0     5.0     1.2
+```
+
+- `gaps`: gap-closure plans;
+- `1st-pass`: verified with no gap plans;
+- `runs` / `usd`: Claude calls and their cost at list price (covered by the subscription when you
+  use one);
+- `esc`: escalations;
+- `5h` / `week`: Gemini quota used, in % of the bucket.
+
+gsd-hyb takes a quota snapshot (`agy usage`) whenever it runs for a phase: `claude-run`,
+`lint-artifacts` at the end of a wave, `precheck`, and the handoff at phase close. A phase's quota
+is the difference between the snapshot before it and its last one. Other Gemini use in the
+meantime is counted too; `~` marks a bucket that refilled during the phase.
+
+Then come advice lines, only suggestions:
+
+| Situation | Suggestion |
+|-----------|------------|
+| The last 3 verified phases passed first time with an Opus planner | Try Sonnet as the planner |
+| 2 of the last 3 needed gap closure with the flash executor | Try `executor.model=pro` |
+| 2 or more escalations in the last 3 | A stronger debugger |
+| A phase's Claude cost is above `report.phase_cost_usd` | Shown as a warning (also by `claude-run`) |
+| Gemini weekly quota below 20% | Route the executor to Claude until it refills |
+
+`/gsd-hyb report` asks before applying any of them.
+
+**Handoff.** At phase close `cleanup` writes `.gsd/HANDOFF.md` (ignored by git, regenerated each
+time). It holds:
+- the phase that closed and how it was verified;
+- the next phase with its profile and the command to start it (`/plan N` or `/execute N`);
+- what to read first;
+- open items (missing summaries, lint problems, unfinished gap closure);
+- the phase's metrics row.
+
+GSD's `/resume` reads it after `STATE.md`, so a new chat starts from one short file instead of
+earlier phases. `handoff` writes it on demand.
+
+---
+
 ## Backups and undo
 
 - Every `apply` first saves the files it will change to `.gsd-hyb/backups/<time>/`. An apply that
@@ -397,7 +474,10 @@ Calls that end with `blocked`, `needs_input`, `checkpoint` or `error` commit not
 | `.agents/gsd-hyb/` | Project copy of the runtime plus `config` | Yes: shares the setup with the team |
 | `.agents/rules/gsd-hybrid.md` | Always-on rule (generated) | Yes |
 | GSD workflows and agents (patched) | See [How it works](#how-it-works) | Yes |
-| `.gsd-hyb/` | Backups, sync backups, `claude-runs.log` | No (ignored) |
+| `.gsd-hyb/` | Backups, sync backups, `claude-runs.log`, `usage.log` | No (ignored) |
+| `.gsd/phases/N/PRECHECK.md` | Precheck results | Yes, with the phase (`cleanup` and `claude-run` commit it) |
+| `.gsd/HANDOFF.md` | Handoff for the next chat | No (ignored; regenerated) |
+| `.gsd/checks/` | Your project checks and `banned.txt` | Yes |
 
 The config is a plain `key=value` file. Change it with `/gsd-hyb`, or with `set` followed by
 `apply`. Every value is validated; for example, full Gemini model ids are rejected, and an invalid
@@ -430,13 +510,17 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `restore [--all \| --id <backup>]` | Undo an apply |
 | `sync` | Bring `.gsd/` artifacts back from subagent worktrees |
 | `lint-artifacts --phase N` | Check that the phase's plans and reports carry a valid `profile:` (run at the end of each wave and after each `claude-run`) |
-| `cleanup [--dry-run]` | Sync, remove worktrees that hold nothing new, commit leftover phase artifacts |
+| `precheck --phase N [--timeout S]` | Run the phase's verify commands, profile checks and `.gsd/checks/` scripts; write `PRECHECK.md` |
+| `report [--phase N]` | Cost, quota and verification per phase, then advice |
+| `handoff` | Write `.gsd/HANDOFF.md` for the last verified phase |
+| `mark --phase N [--event name]` | Record a Gemini quota snapshot by hand |
+| `cleanup [--dry-run]` | Sync, remove worktrees that hold nothing new, commit leftover phase artifacts, write the handoff |
 | `claude-run --role <role> [--phase N] [--plan P] [--mode research\|map\|standard\|gaps] [--debug-state F]` | Run a Claude role (called by the workflows) |
 
 Main config keys: `project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
 `chat.recommended`, `gemini.alias.{flash,pro,inherit}`, `claude.billing`,
 `claude.max_budget_usd`, `gemini.billing`, `claude.permission.readonly`,
-`claude.permission.code`. Roles: `researcher planner executor verifier debugger escalation`.
+`claude.permission.code`, `report.phase_cost_usd`. Roles: `researcher planner executor verifier debugger escalation`.
 
 ---
 
@@ -453,6 +537,8 @@ Main config keys: `project.profiles`, `project.profile`, `<role>.engine` (`gemin
 | `WARNING: configured model … does not appear in the models used` | Your Claude plan did not serve that model. Pick a model your plan allows. |
 | A worktree is kept by `cleanup` | Read the reason. Unmerged commits or real changes are kept on purpose: merge or copy what you need, then run `cleanup` again. |
 | A subagent's `VERIFICATION.md` or `SUMMARY.md` is missing | Run `/gsd-hyb sync`. |
+| `NOT A COMMAND` in `PRECHECK.md` | A `<verify>` holds prose. Write a command, or start the line with `manual:` (or `rubric:` for a judgement) so precheck leaves it to the verifier. |
+| `TIMEOUT` in `PRECHECK.md` | The command did not end within the timeout (e.g. it starts a server). Make it finish, or run `precheck --timeout <seconds>`. |
 | Claude call fails with a usage-limit error | Plan limit reached. Wait, or use `subscription-then-api` with `GSD_HYB_ANTHROPIC_API_KEY` set. |
 
 ---
@@ -471,6 +557,8 @@ Main config keys: `project.profiles`, `project.profile`, `<role>.engine` (`gemin
 - The worktree cleanup assumes Antigravity's copies are written at worktree creation (measured:
   within ~0.2 s). When unsure, it keeps the worktree.
 - Gemini API-key billing for native subagents is not documented by Google.
+- Gemini quota per phase is measured from `agy usage` snapshots: it includes any other Gemini use
+  in the same period, and `agy` readings can lag by a few minutes.
 
 ---
 
@@ -512,7 +600,9 @@ verify, status, restore, invalid input, a GSD tree with a missing anchor) and co
 output and every project file. `detect`, `install`, `sync`, `cleanup` and `claude-run` are not
 covered: they need the network, Antigravity worktrees or model calls. `claude-run` is covered
 up to the model call: with `GSD_HYB_DRY_RUN=1` it validates its arguments and the profiles, prints
-the prompt it would send and exits.
+the prompt it would send and exits. The test also fixes the clock (`GSD_HYB_NOW`), the Gemini quota
+reading (`GSD_HYB_USAGE_FILE=<saved agy usage JSON>`, or `none` to skip snapshots) and git commit
+dates, so logs and `PRECHECK.md` match byte for byte.
 
 ---
 

@@ -5,6 +5,10 @@ Run from the project root:
   gsd-hyb.ps1 detect [--remote]              environment, plans, keys (presence only), GSD state
   gsd-hyb.ps1 check-anchors [--dir <path>]   check that every patches.txt anchor exists in a GSD tree
   gsd-hyb.ps1 lint-artifacts --phase <N>     check the profile of a phase's plans and reports
+  gsd-hyb.ps1 precheck --phase <N> [--timeout S]  run the plans' verify commands and profile checks
+  gsd-hyb.ps1 report [--phase <N>]           cost, quota, verification per phase, and advice
+  gsd-hyb.ps1 handoff                        write .gsd/HANDOFF.md for the next chat
+  gsd-hyb.ps1 mark --phase <N> [--event <name>]  record a Gemini quota snapshot
   gsd-hyb.ps1 install [--mode fresh|missing|overwrite]   clone GSD from GitHub into the project
   gsd-hyb.ps1 init-config --preset A|B|C [--force]       write .agents/gsd-hyb/config
   gsd-hyb.ps1 set key=value [key=value ...]               change config values (validated)
@@ -232,6 +236,7 @@ function Invoke-LintArtifacts {
     if ($phase -notmatch '^[0-9]+(\.[0-9]+)?$') { Fail $usage }
     if (-not (Test-Path $ConfPath)) { Fail "no config" }
     if (-not (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$phase") -PathType Container)) { Fail "phase directory not found: .gsd/phases/$phase" }
+    Add-UsageSnapshot $phase "wave" | Out-Null
     $r = Get-LintReport (Read-Conf $ConfPath) $phase
     foreach ($l in $r.lines) { Write-Host $l }
     if ($r.problems -gt 0) { exit 1 }
@@ -253,6 +258,8 @@ function Test-Conf($conf) {
     if (@("subscription", "api", "subscription-then-credits") -notcontains (Get-C $conf "gemini.billing")) { $err += "gemini.billing must be subscription|api|subscription-then-credits" }
     $b = Get-C $conf "claude.max_budget_usd"
     if ($b -ne "" -and $b -notmatch '^[0-9]+(\.[0-9]+)?$') { $err += "claude.max_budget_usd must be empty or a number" }
+    $b = Get-C $conf "report.phase_cost_usd"
+    if ($b -ne "" -and $b -notmatch '^[0-9]+(\.[0-9]+)?$') { $err += "report.phase_cost_usd must be empty or a number" }
     foreach ($k in @("claude.permission.readonly", "claude.permission.code")) {
         if (@("acceptEdits", "auto", "bypassPermissions") -notcontains (Get-C $conf $k)) { $err += "$k must be acceptEdits|auto|bypassPermissions" }
     }
@@ -1031,6 +1038,7 @@ function Invoke-Cleanup {
     $verb = if ($dry) { "would remove" } else { "removed" }
     Write-Host (Format-Inv "gsd-hyb cleanup: {0} {1} subagent worktree(s), {2:0.0} MB freed; {3} kept." $verb $removed ($freed / 1MB) $kept.Count)
     foreach ($k in $kept) { Write-Host "  kept $k" }
+    if (-not $dry -and (Test-Path $ConfPath) -and (Test-Path -LiteralPath (Join-Path $Root ".gsd/ROADMAP.md"))) { Write-Host (Write-Handoff (Read-Conf $ConfPath)) }
 }
 
 # ------------------------------------------------------------------ claude-run
@@ -1125,6 +1133,10 @@ function Invoke-ClaudeRun {
         Write-Host "gsd-hyb > dry run role=$role model=$model effort=$effort permission=$perm profile=$profList"
         Write-Host "----"; Write-Host -NoNewline $prompt; exit 0
     }
+    if ($role -eq "verifier" -and $phase -ne "") {
+        Add-UsageSnapshot $phase "precheck" | Out-Null
+        foreach ($l in (Invoke-PrecheckRun $conf $phase 300)) { Write-Host "gsd-hyb > $l" }
+    }
     $promptFile = [IO.Path]::GetTempFileName()
     Write-Text $promptFile $prompt
 
@@ -1166,10 +1178,12 @@ function Invoke-ClaudeRun {
         if ($j.PSObject.Properties.Name -contains "total_cost_usd") { $cost = Format-Inv "{0:0.00}" ([double]$j.total_cost_usd) }
     }
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
-    $logLine = "{0}`t{1}`t{2}`t{3}`t{4}`t{5}s`t{6}`t{7}" -f (Get-Date -Format s), $role, $model, $effort, $billing, $secs, $cost, $(if ($isErr) { "error" } else { "ok" })
+    $logLine = "{0}`t{1}`t{2}`t{3}`t{4}`t{5}s`t{6}`t{7}`t{8}" -f (Get-NowIso), $role, $model, $effort, $billing, $secs, $cost, $(if ($isErr) { "error" } else { "ok" }), $phase
     [IO.File]::AppendAllText((Join-Path $StateDir "claude-runs.log"), $logLine + "`n", $Utf8)
+    if ($phase -ne "") { Add-UsageSnapshot $phase "claude-$role" | Out-Null }
 
     Write-Host "gsd-hyb > billing=$billing duration=${secs}s cost_usd=$cost$(if ($billing -eq 'subscription') { ' (list price, covered by the subscription)' })"
+    if ($phase -ne "") { $w = Get-PhaseCostWarning $conf $phase; if ($w) { Write-Host "gsd-hyb > $w" } }
     if ($used.Count -gt 0) {
         Write-Host "gsd-hyb > models used: $($used -join ', ')"
         if ($used -notcontains $model) { Write-Host "gsd-hyb > WARNING: configured model $model does not appear in the models used" }
@@ -1209,12 +1223,656 @@ function Invoke-ClaudeRun {
     Write-Host $result.Trim()
 }
 
+# ------------------------------------------------------------------ metrics and checks
+
+$Dash = [string][char]0x2014
+
+function Get-NowIso { if ($env:GSD_HYB_NOW) { return $env:GSD_HYB_NOW } return (Get-Date -Format s) }
+
+# value of an option as the bash script reads it: "" when absent, "1" for a bare flag
+function Get-OptValue($o, [string]$name) {
+    if (-not $o.ContainsKey($name)) { return "" }
+    if ($o[$name] -is [bool]) { return "1" }
+    return [string]$o[$name]
+}
+
+# the value of --phase (a phase number), or fail with the usage line
+function Get-PhaseArg($o, [string]$usage) {
+    if (-not $o.ContainsKey("phase") -or $o["phase"] -is [bool]) { Fail $usage }
+    $p = [string]$o["phase"]
+    if ($p -notmatch '^[0-9]+(\.[0-9]+)?$') { Fail $usage }
+    return $p
+}
+
+# phase folders under .gsd/phases, in numeric order (1, 2, 2.1, 10)
+function Get-Phases {
+    $d = Join-Path $Root ".gsd/phases"
+    if (-not (Test-Path -LiteralPath $d -PathType Container)) { return ,@() }
+    $n = @(Get-ChildItem -LiteralPath $d | ForEach-Object { $_.Name } | Where-Object { $_ -match '^[0-9]+(\.[0-9]+)?$' })
+    $s = @($n | Sort-Object { [long]($_.Split('.')[0]) }, { $x = $_.Split('.'); if ($x.Count -gt 1) { [long]$x[1] } else { -1 } })
+    return ,$s
+}
+
+# lines of a log file, without the empty element after the last newline
+function Get-LogLines([string]$path) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return ,@() }
+    $l = Get-Lines $path
+    if ($l.Count -gt 0 -and $l[$l.Count - 1] -eq "") { if ($l.Count -eq 1) { return ,@() }; $l = $l[0..($l.Count - 2)] }
+    return ,@($l)
+}
+
+# @(5h remaining, weekly remaining) as 6-decimal strings from `agy usage`, $null when unavailable.
+# GSD_HYB_USAGE_FILE=<json> reads a saved reply instead; =none disables.
+function Get-UsageValues {
+    $f = $env:GSD_HYB_USAGE_FILE
+    if ($f -eq "none") { return $null }
+    $txt = ""
+    if ($f) {
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $null }
+        $txt = Read-Text $f
+    } else {
+        if (-not (Get-Command agy -ErrorAction SilentlyContinue)) { return $null }
+        $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+        try { $txt = (@(& agy usage --output-format json 2>$null) -join "`n") } catch { $txt = "" }
+        finally { $ErrorActionPreference = $prev }
+    }
+    try {
+        $j = $txt | ConvertFrom-Json
+        $b = @{}
+        foreach ($g in $j.command.data.groups) { foreach ($x in $g.buckets) { if ($x.PSObject.Properties.Name -contains "remaining_fraction") { $b[[string]$x.id] = $x.remaining_fraction } } }
+        if ($null -eq $b["gemini-5h"] -or $null -eq $b["gemini-weekly"]) { return $null }
+        return @(([double]$b["gemini-5h"]).ToString("F6", $Inv), ([double]$b["gemini-weekly"]).ToString("F6", $Inv))
+    } catch { return $null }
+}
+
+# percentage with one decimal, rounded half up (same rule as the bash script)
+function Format-Pct($x) { $t = [long][math]::Floor([double]$x * 1000 + 0.5); return "{0}.{1}" -f [long][math]::Floor($t / 10), ($t % 10) }
+
+function ConvertTo-Num([string]$s) { $v = 0.0; if ([double]::TryParse($s, [Globalization.NumberStyles]::Float, $Inv, [ref]$v)) { return $v } return 0.0 }
+
+# append a Gemini quota snapshot to .gsd-hyb/usage.log; returns the values or $null
+function Add-UsageSnapshot([string]$phase, [string]$evt) {
+    $v = Get-UsageValues
+    if ($null -eq $v) { return $null }
+    New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
+    [IO.File]::AppendAllText((Join-Path $StateDir "usage.log"), "$(Get-NowIso)`t$phase`t$evt`t$($v[0])`t$($v[1])`n", $Utf8)
+    return $v
+}
+
+function Invoke-Mark {
+    $o = Get-Opts $Rest
+    $phase = Get-PhaseArg $o "usage: mark --phase <N> [--event <name>]"
+    $evt = Get-OptValue $o "event"; if ($evt -eq "") { $evt = "mark" }
+    if ($evt -cnotmatch '^[a-z0-9-]+$') { Fail "--event must be lowercase letters, digits or -" }
+    $v = Add-UsageSnapshot $phase $evt
+    if ($null -eq $v) { Write-Host "mark: Gemini quota unavailable (agy not found or no reply): nothing recorded"; return }
+    Write-Host "mark: phase $phase, ${evt}: Gemini 5h $(Format-Pct (ConvertTo-Num $v[0]))% left, weekly $(Format-Pct (ConvertTo-Num $v[1]))% left"
+}
+
+# ---- precheck
+
+function Get-Trim([string]$s) { return $s.Trim(" ", "`t") }
+
+function Get-Inner([string]$buf, [string]$tag) {
+    $o = $buf.IndexOf("<$tag>", [StringComparison]::Ordinal)
+    if ($o -lt 0) { return "" }
+    $s = $buf.Substring($o + $tag.Length + 2)
+    $c = $s.IndexOf("</$tag>", [StringComparison]::Ordinal)
+    if ($c -ge 0) { $s = $s.Substring(0, $c) }
+    return $s
+}
+
+# command lines of a <verify> block: blank edges, common indent, a code fence or single backticks removed
+function Get-VerifyLines([string]$v) {
+    $L = $v -split "`n"
+    $s = 0; while ($s -lt $L.Count -and $L[$s] -match '^[ \t]*$') { $s++ }
+    $e = $L.Count - 1; while ($e -ge $s -and $L[$e] -match '^[ \t]*$') { $e-- }
+    if ($s -gt $e) { return ,@() }
+    if ($e -gt $s -and (Get-Trim $L[$s]) -match '^(```|~~~)' -and (Get-Trim $L[$e]) -match '^(```|~~~)$') {
+        $s++; $e--
+        while ($s -le $e -and $L[$s] -match '^[ \t]*$') { $s++ }
+        while ($e -ge $s -and $L[$e] -match '^[ \t]*$') { $e-- }
+    }
+    $m = -1
+    for ($i = $s; $i -le $e; $i++) { if ($L[$i] -notmatch '^[ \t]*$') { $w = ([regex]::Match($L[$i], '^[ \t]*')).Length; if ($m -lt 0 -or $w -lt $m) { $m = $w } } }
+    $out = @()
+    for ($i = $s; $i -le $e; $i++) {
+        $t = if ($L[$i].Length -gt $m) { $L[$i].Substring($m) } else { "" }
+        $t = $t -replace '[ \t]+$', ''
+        if ($s -eq $e -and $t -match '^`[^`]+`$') { $t = $t.Substring(1, $t.Length - 2) }
+        $out += $t
+    }
+    return ,$out
+}
+
+# tasks of a plan: @{ type; name; cmd (lines); files }
+function Get-PlanTasks([string]$path) {
+    $tasks = @(); $in = $false; $buf = ""; $ty = ""
+    foreach ($l in (Get-Lines $path)) {
+        if (-not $in -and $l -cmatch '<task[ >]') {
+            $in = $true; $buf = ""; $ty = ""
+            $mm = [regex]::Match($l, 'type="[^"]*"'); if ($mm.Success) { $ty = $mm.Value.Substring(6, $mm.Length - 7) }
+        }
+        if ($in) { $buf += $l + "`n" }
+        if ($in -and $l.Contains("</task>")) {
+            $in = $false
+            $nm = Get-Trim ((Get-Inner $buf "name") -replace "`n", " ")
+            $files = @()
+            foreach ($x in ((Get-Inner $buf "files") -split "`n")) {
+                $t = (Get-Trim $x).Replace('`', ''); if ($t.StartsWith("./")) { $t = $t.Substring(2) }
+                if ($t -ne "") { $files += $t }
+            }
+            $tasks += ,@{ type = $ty; name = $nm; cmd = (Get-VerifyLines (Get-Inner $buf "verify")); files = $files }
+        }
+    }
+    return ,$tasks
+}
+
+# Git Bash (or bash elsewhere), empty when none: precheck runs every command in it, like the bash script
+function Get-CheckBash {
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if ($git -and $env:OS -eq "Windows_NT") {
+        $base = Split-Path -Parent (Split-Path -Parent $git.Source)
+        foreach ($p in @((Join-Path $base "bin/bash.exe"), (Join-Path $base "usr/bin/bash.exe"), (Join-Path (Split-Path -Parent $base) "bin/bash.exe"))) {
+            if (Test-Path -LiteralPath $p) { return $p }
+        }
+        return ""
+    }
+    $b = Get-Command bash -ErrorAction SilentlyContinue
+    if ($b) { return $b.Source }
+    return ""
+}
+
+function Test-Runs([string]$exe, [string[]]$a) {
+    if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { return $false }
+    $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { & $exe @a 2>$null | Out-Null; return ($LASTEXITCODE -eq 0) } catch { return $false } finally { $ErrorActionPreference = $prev }
+}
+function Get-CheckPython { if (Test-Runs "python3" @("-c", "import sys")) { return "python3" } if (Test-Runs "python" @("-c", "import sys")) { return "python" } return "" }
+function Get-CheckPowerShell { if (Get-Command powershell -ErrorAction SilentlyContinue) { return "powershell" } if (Get-Command pwsh -ErrorAction SilentlyContinue) { return "pwsh" } return "" }
+
+# one argument for a Windows command line (CommandLineToArgvW rules, which msys bash follows too)
+function ConvertTo-WinArg([string]$a) {
+    if ($a -ne "" -and $a -notmatch '[\s"]') { return $a }
+    $sb = New-Object System.Text.StringBuilder; [void]$sb.Append('"'); $bs = 0
+    foreach ($ch in $a.ToCharArray()) {
+        if ($ch -eq [char]'\') { $bs++; continue }
+        if ($ch -eq [char]'"') { [void]$sb.Append('\' * ($bs * 2 + 1)).Append('"'); $bs = 0; continue }
+        if ($bs -gt 0) { [void]$sb.Append('\' * $bs) }
+        [void]$sb.Append($ch); $bs = 0
+    }
+    [void]$sb.Append('\' * ($bs * 2)).Append('"')
+    return $sb.ToString()
+}
+
+# run a script (bash -c, or a PowerShell file when there is no bash) from the project root with
+# stdin closed; returns @{ code (124 = timed out); out (stdout and stderr) }
+function Invoke-Check([string]$shell, [string]$script, [int]$timeout, [string]$phase) {
+    $sf = ""
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $shell
+    if ($shell -like "*bash*") { $psi.Arguments = "-c " + (ConvertTo-WinArg $script) }
+    else {
+        $sf = Join-Path ([IO.Path]::GetTempPath()) ("gsd-hyb-check-" + [guid]::NewGuid().ToString("N") + ".ps1")
+        Write-Text $sf $script
+        $psi.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $sf + '"'
+    }
+    $psi.WorkingDirectory = $Root
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $Utf8; $psi.StandardErrorEncoding = $Utf8
+    $psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8"; $psi.EnvironmentVariables["PYTHONUTF8"] = "1"
+    if ($phase -ne "") { $psi.EnvironmentVariables["GSD_PHASE"] = $phase }
+    $p = [Diagnostics.Process]::Start($psi)
+    $p.StandardInput.Close()
+    $so = $p.StandardOutput.ReadToEndAsync(); $se = $p.StandardError.ReadToEndAsync()
+    $code = 0
+    if (-not $p.WaitForExit($timeout * 1000)) {
+        if ($env:OS -eq "Windows_NT") { & taskkill /T /F /PID $p.Id 2>$null | Out-Null } else { try { $p.Kill() } catch { } }
+        $p.WaitForExit(5000) | Out-Null
+        $code = 124
+    } else { $p.WaitForExit(); $code = $p.ExitCode }
+    $out = ""
+    try { $out = $so.Result + $se.Result } catch { }
+    if ($sf) { Remove-Item -Force -LiteralPath $sf -ErrorAction SilentlyContinue }
+    return @{ code = $code; out = $out }
+}
+
+function Get-QuotedSh([string]$s) { return "'" + $s.Replace("'", "'\''") + "'" }
+
+# the last lines of a command's output (CR and ANSI colours removed, trailing blank lines dropped)
+function Get-OutTail([string]$text, [int]$n) {
+    $t = ($text -replace "`r", "") -replace ([string][char]27 + '\[[0-9;]*[A-Za-z]'), ''
+    $L = @($t -split "`n")
+    $e = $L.Count - 1; while ($e -ge 0 -and $L[$e] -match '^[ \t]*$') { $e-- }
+    if ($e -lt 0) { return ,@() }
+    $s = [math]::Max(0, $e - $n + 1)
+    return ,@($L[$s..$e])
+}
+
+# lines of a text file without a leading YAML frontmatter: @{ n = line number; t = text }
+function Get-BodyLines([string]$path) {
+    $L = Get-Lines $path
+    if ($L.Count -gt 0 -and $L[$L.Count - 1] -eq "") { $L = if ($L.Count -gt 1) { $L[0..($L.Count - 2)] } else { @() } }
+    $out = @(); $infm = $false
+    for ($i = 0; $i -lt $L.Count; $i++) {
+        if ($i -eq 0 -and $L[0] -ceq "---") { $infm = $true; continue }
+        if ($infm) { if ($L[$i] -ceq "---") { $infm = $false }; continue }
+        $out += ,@{ n = $i + 1; t = $L[$i] }
+    }
+    return ,$out
+}
+function Test-Fence([string]$t) { $w = ([regex]::Match($t, '^ *')).Length; return ($w -le 3 -and $t.Substring($w) -match '^(```|~~~)') }
+
+function Get-TextWords([string]$path) {
+    $n = 0
+    foreach ($x in (Get-BodyLines $path)) { $n += @($x.t -split '[ \t]+' | Where-Object { $_ -ne "" }).Count }
+    return $n
+}
+function Get-TextHeadings([string]$path, [string]$rel) {
+    $out = @(); $fence = $false; $p = 0
+    foreach ($x in (Get-BodyLines $path)) {
+        if (Test-Fence $x.t) { $fence = -not $fence; continue }
+        if (-not $fence -and $x.t -match '^#+([ \t]|$)') {
+            $l = ([regex]::Match($x.t, '^#+')).Length
+            if ($l -le 6) { if ($p -and $l -gt $p + 1) { $out += "${rel}:$($x.n): heading jumps from h$p to h$l" }; $p = $l }
+        }
+    }
+    return ,$out
+}
+function Get-TextLinks([string]$path) {
+    $out = @(); $fence = $false
+    foreach ($x in (Get-BodyLines $path)) {
+        if (Test-Fence $x.t) { $fence = -not $fence; continue }
+        if ($fence) { continue }
+        $s = $x.t
+        while (($i = $s.IndexOf("](", [StringComparison]::Ordinal)) -ge 0) {
+            $s = $s.Substring($i + 2); $c = $s.IndexOf(")"); if ($c -lt 0) { break }
+            $t = Get-Trim $s.Substring(0, $c); $s = $s.Substring($c + 1)
+            if ($t.StartsWith("<")) { $t = $t.Substring(1) -replace '>.*$', '' } else { $t = $t -replace '[ \t].*$', '' }
+            if ($t -eq "" -or $t.StartsWith("#") -or $t -match '^[A-Za-z][A-Za-z0-9+.-]*:') { continue }
+            $t = ($t -replace '[#?].*$', '').Replace("%20", " ")
+            if ($t -ne "") { $out += ,@{ n = $x.n; t = $t } }
+        }
+    }
+    return ,$out
+}
+function Get-AsciiLower([string]$s) { return [regex]::Replace($s, '[A-Z]', { param($m) $m.Value.ToLowerInvariant() }) }
+function Get-TextBanned([string]$path, [string]$rel, [string]$termsFile) {
+    $terms = @()
+    foreach ($l in (Get-Lines $termsFile)) { $t = Get-Trim $l; if ($t -ne "" -and -not $t.StartsWith("#")) { $terms += ,@{ t = $t; low = (Get-AsciiLower $t) } } }
+    $out = @()
+    foreach ($x in (Get-BodyLines $path)) {
+        $low = Get-AsciiLower $x.t
+        foreach ($t in $terms) { if ($low.IndexOf($t.low, [StringComparison]::Ordinal) -ge 0) { $out += "${rel}:$($x.n): banned term '$($t.t)'" } }
+    }
+    return ,$out
+}
+
+# runs the checks and writes .gsd/phases/<N>/PRECHECK.md; returns the lines to print
+function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
+    $dir = Join-Path $Root ".gsd/phases/$phase"
+    $st = @{ p = 0; f = 0; m = 0; s = 0 }; $fails = @()
+    $body = New-Object System.Text.StringBuilder
+    $commit = @(Get-GitLines $Root @("rev-parse", "--short", "HEAD")); $commit = if ($commit.Count -gt 0) { $commit[0] } else { "none" }
+    $bash = Get-CheckBash
+    $shellLabel = if ($bash) { "bash" } else { "powershell" }
+    $shellExe = if ($bash) { $bash } else { (Get-CheckPowerShell) }
+    $nl = "`n"
+
+    # result section of one command: status line, command, output tail
+    $emit = {
+        param([string]$title, [string]$ctext, [int]$code, [string]$out)
+        $lines = 20
+        switch ($code) {
+            0 { $s = "PASS"; $st.p++; $lines = 5 }
+            124 { $s = "TIMEOUT (after ${to}s)"; $st.f++; $script:fails += "  - TIMEOUT $title" }
+            127 { $s = "NOT A COMMAND (exit 127)"; $st.s++; $script:fails += "  - NOT A COMMAND $title" }
+            default { $s = "FAIL (exit $code)"; $st.f++; $script:fails += "  - FAIL $title (exit $code)" }
+        }
+        [void]$body.Append("### ${title}: $s$nl$nl~~~~$nl$ctext$nl~~~~$nl$nl")
+        $tail = Get-OutTail $out $lines
+        if ($tail.Count -gt 0) { [void]$body.Append("Output (last $lines lines):$nl$nl~~~~$nl$($tail -join $nl)$nl~~~~$nl$nl") }
+        else { [void]$body.Append("Output: none.$nl$nl") }
+    }
+    $script:fails = @()
+
+    # --- task commands
+    [void]$body.Append("## Task commands$nl$nl")
+    $files = @()
+    $plans = Get-PhaseFiles $phase '-PLAN\.md$'
+    foreach ($f in $plans) {
+        foreach ($task in (Get-PlanTasks (Join-Path $dir $f))) {
+            foreach ($x in $task.files) { if ($files -cnotcontains $x) { $files += $x } }
+            $title = "${f}: $($task.name)"
+            if ($task.type -clike "*checkpoint*") { $st.m++; [void]$body.Append("### ${title}: MANUAL ($($task.type) task)$nl$nl"); continue }
+            if ($task.cmd.Count -eq 0) { $st.m++; [void]$body.Append("### ${title}: NO VERIFY$nl${nl}The task has no <verify> command.$nl$nl"); continue }
+            $cmd = $task.cmd -join $nl
+            $first = $task.cmd[0].ToLowerInvariant(); if ($first.StartsWith("manual:") -or $first.StartsWith("rubric:")) { $st.m++; [void]$body.Append("### ${title}: MANUAL$nl$nl~~~~$nl$cmd$nl~~~~$nl$nl"); continue }
+            $scr = if ($bash) { "exec 2>&1$nl$cmd" } else { "`$ErrorActionPreference = 'Continue'$nl& {$nl$cmd$nl} 2>&1$nl" + 'exit $LASTEXITCODE' + $nl }
+            $r = Invoke-Check $shellExe $scr $to ""
+            & $emit $title $cmd $r.code $r.out
+        }
+    }
+
+    # --- profile checks
+    $d = Get-ProfDefault $conf; $profs = @()
+    foreach ($f in $plans) { $p = Get-FrontValue (Join-Path $dir $f) "profile"; if ($p -eq "") { $p = $d }; if ($profs -cnotcontains $p) { $profs += $p } }
+    if ($profs.Count -eq 0) { $profs = @($d) }
+    $checks = @()
+    foreach ($p in $profs) {
+        if ($p -ceq "auto") { continue }
+        $pf = Get-ProfFile $p; if ($pf -eq "") { continue }
+        foreach ($c in ((Get-FrontValue $pf "checks") -split '[,\[\]\s]+' | Where-Object { $_ -ne "" })) { if ($checks -cnotcontains $c) { $checks += $c } }
+    }
+    [void]$body.Append("## Profile checks$nl$nl")
+    if ($checks.Count -eq 0) { [void]$body.Append("None: the profiles of this phase ($(Join-Commas $profs)) define no checks.$nl$nl") }
+    $rels = @()
+    foreach ($rel in $files) {
+        if ($rel.StartsWith("/") -or $rel -match '^[A-Za-z]:' -or $rel.Contains("*")) { continue }
+        if (Test-Path -LiteralPath (Join-Path $Root $rel) -PathType Leaf) { $rels += $rel }
+    }
+    $banned = Join-Path $Root ".gsd/checks/banned.txt"
+    foreach ($chk in $checks) {
+        if (@("words", "headings", "links", "banned") -cnotcontains $chk) { $st.s++; [void]$body.Append("### ${chk}: SKIP (unknown check; built-in: words, headings, links, banned)$nl$nl"); continue }
+        if ($chk -ceq "banned" -and -not (Test-Path -LiteralPath $banned -PathType Leaf)) { $st.s++; [void]$body.Append("### banned: SKIP (no .gsd/checks/banned.txt: one term per line)$nl$nl"); continue }
+        $probs = @(); $cnt = 0
+        foreach ($rel in $rels) {
+            $ext = $rel.Substring($rel.LastIndexOf(".") + 1).ToLowerInvariant()
+            $full = Join-Path $Root $rel
+            switch ("${chk}:$ext") {
+                { @("words:md", "words:markdown", "words:txt") -contains $_ } { $probs += "$(Get-TextWords $full) words  $rel"; $cnt++ }
+                { @("headings:md", "headings:markdown") -contains $_ } { $probs += Get-TextHeadings $full $rel; $cnt++ }
+                { @("links:md", "links:markdown") -contains $_ } {
+                    $cnt++
+                    foreach ($lk in (Get-TextLinks $full)) {
+                        $tf = if ($lk.t.StartsWith("/")) { $Root + $lk.t } else { Join-Path (Split-Path -Parent $full) $lk.t }
+                        if (-not (Test-Path -LiteralPath $tf)) { $probs += "${rel}:$($lk.n): broken link $($lk.t)" }
+                    }
+                }
+                { @("banned:md", "banned:markdown", "banned:txt") -contains $_ } { $probs += Get-TextBanned $full $rel $banned; $cnt++ }
+            }
+        }
+        $probs = @($probs | Where-Object { $_ -ne "" })
+        if ($cnt -eq 0) { $st.s++; [void]$body.Append("### ${chk}: SKIP (no matching text file in the plans' <files>)$nl$nl") }
+        elseif ($chk -ceq "words") { [void]$body.Append("### words: INFO$nl$nl~~~~$nl$($probs -join $nl)$nl~~~~$nl$nl") }
+        elseif ($probs.Count -gt 0) {
+            $st.f++; $n = $probs.Count; $script:fails += "  - FAIL $chk ($n problem(s))"
+            [void]$body.Append("### ${chk}: FAIL ($n problem(s) in $cnt file(s))$nl$nl")
+            foreach ($x in @($probs | Select-Object -First 20)) { [void]$body.Append("- $x$nl") }
+            if ($n -gt 20) { [void]$body.Append("- (+$($n - 20) more)$nl") }
+            [void]$body.Append($nl)
+        }
+        else { $st.p++; [void]$body.Append("### ${chk}: PASS ($cnt file(s))$nl$nl") }
+    }
+
+    # --- project checks
+    [void]$body.Append("## Project checks (.gsd/checks/)$nl$nl")
+    $n = 0
+    $cd = Join-Path $Root ".gsd/checks"
+    if (Test-Path -LiteralPath $cd -PathType Container) {
+        [string[]]$names = @(Get-ChildItem -LiteralPath $cd | ForEach-Object { $_.Name } | Where-Object { $_ -cmatch '\.(sh|py|ps1)$' })
+        [Array]::Sort($names, [StringComparer]::Ordinal)
+        $py = Get-CheckPython; $psh = Get-CheckPowerShell
+        foreach ($f in $names) {
+            $n++; $rel = ".gsd/checks/$f"
+            $prog = @()
+            if ($f -clike "*.sh") { $prog = @("bash", $rel, $phase) }
+            elseif ($f -clike "*.py") { if ($py -eq "") { $st.s++; [void]$body.Append("### ${f}: SKIP (no python)$nl$nl"); continue }; $prog = @($py, $rel, $phase) }
+            else { if ($psh -eq "") { $st.s++; [void]$body.Append("### ${f}: SKIP (no PowerShell)$nl$nl"); continue }; $prog = @($psh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $rel, $phase) }
+            if ($bash) { $scr = "exec 2>&1${nl}exec " + (($prog | ForEach-Object { Get-QuotedSh $_ }) -join " ") }
+            else { $scr = "`$ErrorActionPreference = 'Continue'$nl& " + (($prog | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join " ") + " 2>&1$nl" + 'exit $LASTEXITCODE' + $nl }
+            $r = Invoke-Check $shellExe $scr $to $phase
+            & $emit $f "$rel $phase" $r.code $r.out
+        }
+    }
+    if ($n -eq 0) { [void]$body.Append("None (scripts .sh, .py or .ps1 in .gsd/checks/ run here with the phase number).$nl$nl") }
+
+    # --- write
+    $result = if ($st.f -gt 0) { "fail" } else { "pass" }
+    $text = "---${nl}phase: $phase${nl}generated_by: gsd-hyb precheck${nl}commit: $commit${nl}shell: $shellLabel${nl}result: $result${nl}---$nl$nl" +
+        "# Phase $phase precheck$nl$nl" +
+        "Evidence gathered by running commands, not by a model (gsd-hyb precheck, $((Get-NowIso).Substring(0, 10))).$nl" +
+        "While ``commit:`` matches HEAD, a PASS is evidence for the task it names: cite it instead of$nl" +
+        "running the command again. Every FAIL, TIMEOUT and NOT A COMMAND needs a look. Must-haves are$nl" +
+        "still judged by the verifier.$nl$nl" +
+        "Summary: $($st.p) pass, $($st.f) fail, $($st.m) manual, $($st.s) skipped.$nl$nl" +
+        ($body.ToString() -replace '\n+$', '') + $nl
+    Write-Text (Join-Path $dir "PRECHECK.md") $text
+    return ,(@("precheck: $($st.p) pass, $($st.f) fail, $($st.m) manual, $($st.s) skipped -> .gsd/phases/$phase/PRECHECK.md") + @($script:fails))
+}
+
+function Invoke-Precheck {
+    $o = Get-Opts $Rest
+    $phase = Get-PhaseArg $o "usage: precheck --phase <N> [--timeout <seconds>]"
+    $to = Get-OptValue $o "timeout"; if ($to -eq "") { $to = "300" }
+    if ($to -notmatch '^[1-9][0-9]*$') { Fail "--timeout must be a number of seconds" }
+    if (-not (Test-Path $ConfPath)) { Fail "no config" }
+    if (-not (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$phase") -PathType Container)) { Fail "phase directory not found: .gsd/phases/$phase" }
+    Add-UsageSnapshot $phase "precheck" | Out-Null
+    foreach ($l in (Invoke-PrecheckRun (Read-Conf $ConfPath) $phase ([int]$to))) { Write-Host $l }
+}
+
+# ---- report
+
+function Get-Cents([string]$s) {
+    if ($s -notmatch '^[0-9]+(\.[0-9]+)?$') { return [long]0 }
+    $i = $s.IndexOf(".")
+    if ($i -lt 0) { return [long]$s * 100 }
+    return [long]$s.Substring(0, $i) * 100 + [long](($s.Substring($i + 1) + "00").Substring(0, 2))
+}
+function Format-Usd([long]$c) { return "{0}.{1:00}" -f [long][math]::Floor($c / 100), ($c % 100) }
+
+# one object per phase folder: phase, profiles, plans, gaps, verification
+function Get-PhaseRows($conf) {
+    $d = Get-ProfDefault $conf; $rows = @()
+    foreach ($ph in (Get-Phases)) {
+        $profs = @(); $n = 0; $g = 0
+        foreach ($f in (Get-PhaseFiles $ph '-PLAN\.md$')) {
+            $n++; $path = Join-Path $Root ".gsd/phases/$ph/$f"
+            $p = Get-FrontValue $path "profile"; if ($p -eq "") { $p = $d }
+            if ($profs -cnotcontains $p) { $profs += $p }
+            if ((Get-FrontValue $path "gap_closure") -ceq "true") { $g++ }
+        }
+        $v = "-"; $vf = Join-Path $Root ".gsd/phases/$ph/VERIFICATION.md"
+        if (Test-Path -LiteralPath $vf -PathType Leaf) { $v = Get-FrontValue $vf "status"; if ($v -eq "") { $v = "unknown" } }
+        $pr = if ($profs.Count -gt 0) { $profs -join "," } else { "-" }
+        $rows += ,@{ phase = $ph; profiles = $pr; plans = $n; gaps = $g; verify = $v }
+    }
+    return ,$rows
+}
+
+function Format-Row { return "{0,-6} {1,-16} {2,5} {3,4} {4,-12} {5,-8} {6,4} {7,7} {8,3} {9,7} {10,7}" -f $args }
+
+# the report as lines; $only = one phase or ""
+function Get-ReportLines($conf, [string]$only, [bool]$adv) {
+    $rows = Get-PhaseRows $conf
+    $thr = Get-C $conf "report.phase_cost_usd"
+    $CR = @{}; $CC = @{}; $ES = @{}; $OR = 0; $OC = [long]0; $ix = @{}
+    foreach ($r in $rows) { $ix[$r.phase] = $true }
+    foreach ($l in (Get-LogLines (Join-Path $StateDir "claude-runs.log"))) {
+        $x = $l.Split("`t"); $ph = if ($x.Count -gt 8) { $x[8] } else { "" }
+        $c = Get-Cents $(if ($x.Count -gt 6) { $x[6] } else { "" })
+        if ($ph -ne "" -and $ix.ContainsKey($ph)) { $CR[$ph] = 1 + $(if ($CR.ContainsKey($ph)) { $CR[$ph] } else { 0 }); $CC[$ph] = $c + $(if ($CC.ContainsKey($ph)) { $CC[$ph] } else { 0 }); if ($x.Count -gt 1 -and $x[1] -ceq "escalation") { $ES[$ph] = 1 + $(if ($ES.ContainsKey($ph)) { $ES[$ph] } else { 0 }) } }
+        else { $OR++; $OC += $c }
+    }
+    $U = @()
+    foreach ($l in (Get-LogLines (Join-Path $StateDir "usage.log"))) {
+        $x = $l.Split("`t")
+        $U += ,@{ ph = $(if ($x.Count -gt 1) { $x[1] } else { "" }); a = (ConvertTo-Num $(if ($x.Count -gt 3) { $x[3] } else { "" })); w = (ConvertTo-Num $(if ($x.Count -gt 4) { $x[4] } else { "" })) }
+    }
+    $GS = @{ 0 = 0.0; 1 = 0.0 }; $GH = @{ 0 = $false; 1 = $false }
+    $gem = {
+        param([string]$ph, [int]$W)
+        $f = -1; $l = -1
+        for ($k = 0; $k -lt $U.Count; $k++) { if ($U[$k].ph -ceq $ph) { if ($f -lt 0) { $f = $k }; $l = $k } }
+        if ($f -lt 0) { return "-" }
+        $s = if ($f -gt 0) { $f - 1 } else { $f }
+        if ($s -eq $l) { return "-" }
+        $sum = 0.0; $apx = ""
+        for ($k = $s + 1; $k -le $l; $k++) {
+            $dd = if ($W) { $U[$k - 1].w - $U[$k].w } else { $U[$k - 1].a - $U[$k].a }
+            if ($dd -lt 0) { $apx = "~" } else { $sum += $dd }
+        }
+        $GS[$W] += $sum; $GH[$W] = $true
+        return $apx + (Format-Pct $sum)
+    }
+    $get = { param($h, $k) if ($h.ContainsKey($k)) { return $h[$k] } return 0 }
+    $out = @("gsd-hyb report", "")
+    $out += Format-Row "phase" "profile" "plans" "gaps" "verification" "1st-pass" "runs" "usd" "esc" "5h" "week"
+    $th = if ($thr -match '^[0-9]+(\.[0-9]+)?$') { Get-Cents $thr } else { -1 }
+    $tp = 0; $tg = 0; $tr = 0; $tc = [long]0; $te = 0; $tv = 0; $ty = 0
+    foreach ($r in $rows) {
+        $ph = $r.phase; $fp = "-"
+        if ($r.verify -ceq "passed") { $fp = if ($r.gaps -gt 0) { "no" } else { "yes" } } elseif ($r.verify -cne "-") { $fp = "no" }
+        $r.fp = $fp
+        $g5 = & $gem $ph 0; $gw = & $gem $ph 1
+        if ($only -ne "" -and $ph -cne $only) { continue }
+        $out += Format-Row $ph $r.profiles $r.plans $r.gaps $r.verify $fp (& $get $CR $ph) (Format-Usd (& $get $CC $ph)) (& $get $ES $ph) $g5 $gw
+        $tp += $r.plans; $tg += $r.gaps; $tr += (& $get $CR $ph); $tc += (& $get $CC $ph); $te += (& $get $ES $ph)
+        if ($r.verify -cne "-") { $tv++; if ($fp -ceq "yes") { $ty++ } }
+    }
+    if ($only -eq "") {
+        if ($OR -gt 0) { $out += Format-Row "other" "-" "-" "-" "-" "-" $OR (Format-Usd $OC) "-" "-" "-" }
+        $out += Format-Row "total" "" $tp $tg "" "$ty/$tv" ($tr + $OR) (Format-Usd ($tc + $OC)) $te $(if ($GH[0]) { Format-Pct $GS[0] } else { "-" }) $(if ($GH[1]) { Format-Pct $GS[1] } else { "-" })
+    }
+    $out += ""
+    $out += "runs, usd, esc: Claude runs, their cost at list price and escalations (other = runs without"
+    $out += "a phase). 5h, week: Gemini quota used, in % of the bucket, between the snapshots gsd-hyb takes"
+    $out += "(~ = the bucket refilled meanwhile, so the value is low). 1st-pass: verified with no gap plans."
+    if (-not $adv) { return ,$out }
+    # advice: suggestions only; the user decides
+    $A = @()
+    foreach ($r in $rows) { $c = & $get $CC $r.phase; if ($th -ge 0 -and $c -gt $th) { $A += "phase $($r.phase): Claude cost $(Format-Usd $c) USD is above report.phase_cost_usd=$thr." } }
+    $V = @($rows | Where-Object { $_.verify -cne "-" })
+    if ($V.Count -ge 3) {
+        $yes = 0; $gaps = 0; $esc = 0
+        foreach ($r in $V[($V.Count - 3)..($V.Count - 1)]) { if ($r.fp -ceq "yes") { $yes++ }; if ($r.gaps -gt 0) { $gaps++ }; $esc += (& $get $ES $r.phase) }
+        $pm = Get-C $conf "planner.model"
+        if ($yes -eq 3 -and (Get-C $conf "planner.engine") -ceq "claude" -and $pm -cmatch "opus") {
+            $A += "planner: the last 3 phases passed verification first time with an Opus planner. To spend less, try ``set planner.model=$($pm.Replace('opus', 'sonnet'))`` for the next phase."
+        }
+        if ($gaps -ge 2 -and (Get-C $conf "executor.engine") -ceq "gemini" -and (Get-C $conf "executor.model") -ceq "flash") {
+            $A += "executor: $gaps of the last 3 phases needed gap-closure plans with the flash executor. Try ``set executor.model=pro``."
+        }
+        if ($esc -ge 2) {
+            if ((Get-C $conf "debugger.engine") -ceq "gemini" -and (Get-C $conf "debugger.model") -ceq "flash") { $A += "debugger: escalation ran $esc times in the last 3 phases. Try ``set debugger.model=pro``." }
+            else { $A += "debugger: escalation ran $esc times in the last 3 phases: the debugger often needs help." }
+        }
+    }
+    if ($U.Count -gt 0 -and $U[$U.Count - 1].w -lt 0.2) {
+        $A += "Gemini weekly quota: $(Format-Pct $U[$U.Count - 1].w)% left. To save it, route the executor to Claude until it refills (``set executor.engine=claude executor.model=claude-sonnet-5-5 executor.effort=medium``)."
+    }
+    $out += ""
+    if ($A.Count -eq 0) { $out += "advice: none (most rules need 3 verified phases)."; return ,$out }
+    $out += "advice (suggestions only; apply one with /gsd-hyb or the set command, then apply):"
+    foreach ($a in $A) { $out += "  - $a" }
+    return ,$out
+}
+
+function Invoke-Report {
+    $o = Get-Opts $Rest
+    $only = ""
+    if ((Get-OptValue $o "phase") -ne "") { $only = Get-PhaseArg $o "usage: report [--phase <N>]" }
+    if (-not (Test-Path $ConfPath)) { Fail "no config" }
+    if ((Get-Phases).Count -eq 0) { Write-Host "report: no phases yet (.gsd/phases/ is empty)."; return }
+    if ($only -ne "" -and -not (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$only") -PathType Container)) { Fail "phase directory not found: .gsd/phases/$only" }
+    foreach ($l in (Get-ReportLines (Read-Conf $ConfPath) $only $true)) { Write-Host $l }
+}
+
+# a warning line when the phase's Claude cost is above report.phase_cost_usd, "" otherwise
+function Get-PhaseCostWarning($conf, [string]$phase) {
+    $thr = Get-C $conf "report.phase_cost_usd"
+    if ($thr -eq "") { return "" }
+    $c = [long]0
+    foreach ($l in (Get-LogLines (Join-Path $StateDir "claude-runs.log"))) { $x = $l.Split("`t"); if ($x.Count -gt 8 -and $x[8] -ceq $phase) { $c += Get-Cents $x[6] } }
+    if ($c -gt (Get-Cents $thr)) { return "WARNING: phase $phase has used $(Format-Usd $c) USD of Claude (list price), above report.phase_cost_usd=$thr" }
+    return ""
+}
+
+# ---- handoff
+
+# @{ num; title; profile } for every "### Phase N: title" of ROADMAP.md
+function Get-RoadmapPhases {
+    $rm = Join-Path $Root ".gsd/ROADMAP.md"
+    if (-not (Test-Path -LiteralPath $rm -PathType Leaf)) { return ,@() }
+    $out = @(); $cur = $null
+    foreach ($l in (Get-Lines $rm)) {
+        if ($l -cmatch '^##+[ \t]+Phase[ \t]+[0-9]') {
+            if ($cur) { $out += ,$cur }
+            $s = $l -creplace '^##+[ \t]+Phase[ \t]+', ''
+            $num = ($s -creplace '[^0-9.].*$', '') -creplace '\.$', ''
+            $tt = (($s.Substring($num.Length)) -creplace '^[ \t]*[:.-]*[ \t]*', '') -creplace '[ \t]+$', ''
+            $cur = @{ num = $num; title = $tt; profile = "" }; continue
+        }
+        if ($cur -and $l -cmatch '^##?[ \t]') { $out += ,$cur; $cur = $null; continue }
+        if ($cur -and $l -cmatch '^\*\*Profile:\*\*') { $cur.profile = ($l -creplace '^\*\*Profile:\*\*[ \t]*', '') -creplace '[ \t]+$', '' }
+    }
+    if ($cur) { $out += ,$cur }
+    return ,$out
+}
+
+# writes .gsd/HANDOFF.md for the last verified phase; returns the line to print
+function Write-Handoff($conf) {
+    $last = ""
+    foreach ($ph in (Get-Phases)) { if (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$ph/VERIFICATION.md") -PathType Leaf) { $last = $ph } }
+    if ($last -eq "") { return "handoff: no verified phase yet, nothing written." }
+    $rm = Get-RoadmapPhases
+    $title = ""; $nx = ""; $ntitle = ""; $nprof = ""; $found = $false
+    foreach ($e in $rm) {
+        if ($found -and $e.num -ne "") { $nx = $e.num; $ntitle = $e.title; $nprof = $e.profile; break }
+        if ($e.num -ceq $last) { if (-not $found) { $title = $e.title }; $found = $true }
+    }
+    $v = Get-FrontValue (Join-Path $Root ".gsd/phases/$last/VERIFICATION.md") "status"; if ($v -eq "") { $v = "unknown" }
+    $g = 0; $open = @()
+    foreach ($f in (Get-PhaseFiles $last '-PLAN\.md$')) {
+        if ((Get-FrontValue (Join-Path $Root ".gsd/phases/$last/$f") "gap_closure") -ceq "true") { $g++ }
+        $s = $f.Substring(0, $f.Length - "-PLAN.md".Length) + "-SUMMARY.md"
+        if (-not (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$last/$s") -PathType Leaf)) { $open += "  - ``.gsd/phases/$last/$f`` has no summary." }
+    }
+    if ($v -cne "passed") { $open += "  - verification status is ``$v``: gap closure is not finished." }
+    foreach ($l in (Get-LintReport $conf $last).lines) { if ($l.StartsWith("  - ")) { $open += "  - lint: " + $l.Substring(4) } }
+    Add-UsageSnapshot $last "close" | Out-Null
+    $nl = "`n"
+    $t = "# Handoff$nl$nl" +
+        "Written by gsd-hyb on $((Get-NowIso).Substring(0, 10)) when phase $last closed. In a new chat, read it right after$nl" +
+        "``.gsd/STATE.md`` (``/resume``): it is enough to continue without re-reading earlier phases.$nl" +
+        "Regenerated at every phase close; not committed.$nl$nl"
+    $t += "- **Last phase:** $last$(if ($title) { " $Dash $title" }). Verification: $v"
+    if ($v -ceq "passed") { if ($g -eq 0) { $t += ", first pass.$nl" } else { $t += ", after $g gap-closure plan(s).$nl" } } else { $t += ".$nl" }
+    if ($nx -ne "") {
+        $start = "/plan $nx"; if ((Get-PhaseFiles $nx '-PLAN\.md$').Count -gt 0) { $start = "/execute $nx" }
+        $np = if ($nprof) { $nprof } else { "not set in ROADMAP.md (default: $(Get-ProfDefault $conf))" }
+        $t += "- **Next phase:** $nx$(if ($ntitle) { " $Dash $ntitle" }). Profile: $np. Start with ``$start``.$nl"
+        $t += "- **Read first:** ``.gsd/SPEC.md``, the phase $nx section of ``.gsd/ROADMAP.md``, ``.gsd/phases/$last/VERIFICATION.md``.$nl"
+    } else {
+        $t += "- **Next phase:** none in ROADMAP.md: the milestone is done (``/complete-milestone``, then ``/new-milestone``).$nl"
+        $t += "- **Read first:** ``.gsd/SPEC.md``, ``.gsd/ROADMAP.md``, ``.gsd/phases/$last/VERIFICATION.md``.$nl"
+    }
+    $t += "- **Profiles:** allowed $(Join-Commas (Get-ProfAllowed $conf)); default $(Get-ProfDefault $conf).$nl"
+    if ($open.Count -gt 0) { $t += "- **Open items:**$nl$($open -join $nl)$nl" } else { $t += "- **Open items:** none.$nl" }
+    $rep = Get-ReportLines $conf $last $false
+    $t += "$nl## Phase $last metrics$nl$nl~~~~$nl$($rep[2])$nl$($rep[3])$nl~~~~$nl${nl}Full table and advice: ``gsd-hyb report``.$nl"
+    Write-Text (Join-Path $Root ".gsd/HANDOFF.md") $t
+    $nxs = if ($nx) { $nx } else { "none" }
+    return "handoff: .gsd/HANDOFF.md written (phase $last closed; next: $nxs)."
+}
+
+function Invoke-Handoff {
+    if (-not (Test-Path $ConfPath)) { Fail "no config" }
+    Write-Host (Write-Handoff (Read-Conf $ConfPath))
+}
+
 # ------------------------------------------------------------------ dispatch
 
 switch ($Command) {
     "detect" { Invoke-Detect }
     "check-anchors" { Invoke-CheckAnchors }
     "lint-artifacts" { Invoke-LintArtifacts }
+    "precheck" { Invoke-Precheck }
+    "report" { Invoke-Report }
+    "handoff" { Invoke-Handoff }
+    "mark" { Invoke-Mark }
     "install" { Invoke-Install }
     "init-config" { Invoke-InitConfig }
     "set" { Invoke-Set }
@@ -1225,5 +1883,5 @@ switch ($Command) {
     "sync" { Invoke-Sync }
     "cleanup" { Invoke-Cleanup }
     "claude-run" { Invoke-ClaudeRun }
-    default { Get-Content $PSCommandPath -TotalCount 20 | Select-Object -Skip 1; exit 2 }
+    default { Get-Content $PSCommandPath -TotalCount 24 | Select-Object -Skip 1; exit 2 }
 }

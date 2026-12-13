@@ -3,6 +3,7 @@ profile: research
 summary: Reports and analyses. Evidence is a verifiable source for every claim.
 artifacts: SOURCES.md
 commit_type: docs
+checks: headings, links, words
 ---
 
 # Profile: research

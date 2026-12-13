@@ -5,6 +5,10 @@
 #   gsd-hyb.sh detect [--remote]                  environment, plans, keys (presence only), GSD state
 #   gsd-hyb.sh check-anchors [--dir <path>]       check that every patches.txt anchor exists in a GSD tree
 #   gsd-hyb.sh lint-artifacts --phase <N>         check the profile of a phase's plans and reports
+#   gsd-hyb.sh precheck --phase <N> [--timeout S]  run the plans' verify commands and profile checks
+#   gsd-hyb.sh report [--phase <N>]               cost, quota, verification per phase, and advice
+#   gsd-hyb.sh handoff                            write .gsd/HANDOFF.md for the next chat
+#   gsd-hyb.sh mark --phase <N> [--event <name>]  record a Gemini quota snapshot
 #   gsd-hyb.sh install [--mode fresh|missing|overwrite]   clone GSD from GitHub into the project
 #   gsd-hyb.sh init-config --preset A|B|C [--force]       write .agents/gsd-hyb/config
 #   gsd-hyb.sh set key=value [key=value ...]              change config values (validated)
@@ -153,6 +157,8 @@ check_conf() {  # check_conf <file> -> prints errors
   in_list "$(get_c gemini.billing "$f")" "subscription api subscription-then-credits" || echo "gemini.billing must be subscription|api|subscription-then-credits"
   x="$(get_c claude.max_budget_usd "$f")"
   [ -z "$x" ] || printf '%s' "$x" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || echo "claude.max_budget_usd must be empty or a number"
+  x="$(get_c report.phase_cost_usd "$f")"
+  [ -z "$x" ] || printf '%s' "$x" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || echo "report.phase_cost_usd must be empty or a number"
   for x in claude.permission.readonly claude.permission.code; do
     in_list "$(get_c "$x" "$f")" "acceptEdits auto bypassPermissions" || echo "$x must be acceptEdits|auto|bypassPermissions"
   done
@@ -668,6 +674,7 @@ EOF
   awk -v v="$([ $dry -eq 1 ] && echo 'would remove' || echo removed)" -v r="$removed" -v k="$freed" -v nk="$nk" \
     'BEGIN { printf "gsd-hyb cleanup: %s %d subagent worktree(s), %.1f MB freed; %d kept.\n", v, r, k / 1048576, nk }'
   [ -n "$kept" ] && printf '%s\n' "$kept" | sed '/^$/d'
+  [ $dry -eq 0 ] && [ -f "$CONF" ] && [ -f "$ROOT/.gsd/ROADMAP.md" ] && handoff_write
   return 0
 }
 
@@ -796,6 +803,10 @@ cmd_claude_run() {
     echo "gsd-hyb > dry run role=$role model=$model effort=$effort permission=$perm profile=$(printf '%s' "$profs" | tr ' ' ',')"
     echo "----"; cat "$pf"; rm -f "$pf" "$out" "$err"; exit 0
   fi
+  if [ "$role" = verifier ] && [ -n "$phase" ]; then
+    usage_snapshot "$phase" precheck > /dev/null
+    precheck_run "$phase" 300 | sed 's/^/gsd-hyb > /'
+  fi
   set -- -p --model "$model" --effort "$effort" --output-format json --permission-mode "$perm" --no-session-persistence
   billing=subscription; [ "$billing_mode" = api ] && billing=api
   if [ "$billing" = api ] && [ -z "${GSD_HYB_ANTHROPIC_API_KEY:-}" ]; then
@@ -823,10 +834,12 @@ cmd_claude_run() {
   secs=$(( $(date +%s) - started ))
   cost="$(printf '%s' "$parsed" | sed -n 's/^cost=//p')"; models="$(printf '%s' "$parsed" | sed -n 's/^models=//p')"
   mkdir -p "$STATE_DIR"
-  printf '%s\t%s\t%s\t%s\t%s\t%ss\t%s\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$role" "$model" "$effort" "$billing" "$secs" "$cost" \
-    "$([ $is_err -eq 1 ] && echo error || echo ok)" >> "$STATE_DIR/claude-runs.log"
+  printf '%s\t%s\t%s\t%s\t%s\t%ss\t%s\t%s\t%s\n' "$(now_iso)" "$role" "$model" "$effort" "$billing" "$secs" "$cost" \
+    "$([ $is_err -eq 1 ] && echo error || echo ok)" "$phase" >> "$STATE_DIR/claude-runs.log"
+  [ -n "$phase" ] && usage_snapshot "$phase" "claude-$role" > /dev/null
   rm -f "$pf" "$out" "$err"
   printf 'gsd-hyb > billing=%s duration=%ss cost_usd=%s%s\n' "$billing" "$secs" "$cost" "$([ "$billing" = subscription ] && echo ' (list price, covered by the subscription)')"
+  [ -n "$phase" ] && phase_cost_warning "$phase" | sed 's/^/gsd-hyb > /'
   if [ -n "$models" ]; then
     echo "gsd-hyb > models used: $models"
     case ", $models, " in *", $model, "*) ;; *) echo "gsd-hyb > WARNING: configured model $model does not appear in the models used";; esac
@@ -899,7 +912,559 @@ cmd_lint_artifacts() {
   printf '%s' "$phase" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || fail "$usage"
   [ -f "$CONF" ] || fail "no config"
   [ -d "$ROOT/.gsd/phases/$phase" ] || fail "phase directory not found: .gsd/phases/$phase"
+  usage_snapshot "$phase" wave > /dev/null
   lint_phase "$phase" || exit 1
+}
+
+# ------------------------------------------------------------------ metrics and checks
+
+now_iso() { if [ -n "${GSD_HYB_NOW:-}" ]; then printf '%s' "$GSD_HYB_NOW"; else date +%Y-%m-%dT%H:%M:%S; fi; }
+
+# phase_arg <usage> args...: the value of --phase (a phase number), or fail with the usage line
+phase_arg() {
+  local u="$1" p=""; shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --phase) { [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; } || fail "$u"; p="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  printf '%s' "$p" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || fail "$u"
+  printf '%s' "$p"
+}
+
+# phases: phase folders under .gsd/phases, in numeric order (1, 2, 2.1, 10)
+phases() {
+  [ -d "$ROOT/.gsd/phases" ] || return 0
+  (cd "$ROOT/.gsd/phases" && ls -1 2>/dev/null) | grep -E '^[0-9]+(\.[0-9]+)?$' \
+    | awk -F. '{ printf "%012d %012d %s\n", $1, ($2 == "" ? -1 : $2) + 1, $0 }' | LC_ALL=C sort | awk '{ print $3 }'
+}
+
+# usage_values: "<gemini 5h remaining> <gemini weekly remaining>" (fractions) from `agy usage`,
+# empty when unavailable. GSD_HYB_USAGE_FILE=<json> reads a saved reply instead; =none disables.
+usage_values() {
+  local f="${GSD_HYB_USAGE_FILE:-}" tool tmp=""
+  [ "$f" = none ] && return 0
+  tool="$(json_tool)"; [ -n "$tool" ] || return 0
+  if [ -z "$f" ]; then
+    command -v agy >/dev/null 2>&1 || return 0
+    tmp="$(mktemp)"; agy usage --output-format json > "$tmp" 2>/dev/null; f="$tmp"
+  fi
+  if [ -f "$f" ]; then
+    case "$tool" in
+      python3|python) "$tool" -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8-sig"))
+    b = {x["id"]: x.get("remaining_fraction") for g in d["command"]["data"]["groups"] for x in g["buckets"]}
+    a, w = b.get("gemini-5h"), b.get("gemini-weekly")
+    if a is not None and w is not None:
+        print("%.6f %.6f" % (float(a), float(w)))
+except Exception:
+    pass' "$f" 2>/dev/null ;;
+      node) node -e '
+try {
+  let t = require("fs").readFileSync(process.argv[1], "utf8").replace(/^﻿/, "");
+  const b = {}; for (const g of JSON.parse(t).command.data.groups) for (const x of g.buckets) b[x.id] = x.remaining_fraction;
+  const a = b["gemini-5h"], w = b["gemini-weekly"];
+  if (a != null && w != null) console.log(Number(a).toFixed(6) + " " + Number(w).toFixed(6));
+} catch (e) {}' "$f" 2>/dev/null ;;
+    esac
+  fi
+  [ -n "$tmp" ] && rm -f "$tmp"
+  return 0
+}
+
+# pct <fraction>: percentage with one decimal, rounded half up (same rule as the PowerShell script)
+pct() { awk -v x="$1" 'BEGIN { t = int(x * 1000 + 0.5); printf "%d.%d", int(t / 10), t % 10 }'; }
+
+# usage_snapshot <phase> <event>: append a Gemini quota snapshot to .gsd-hyb/usage.log
+# (time, phase, event, 5h remaining, weekly remaining); prints the values, nothing when unavailable
+usage_snapshot() {
+  local v; v="$(usage_values)"; [ -n "$v" ] || return 0
+  mkdir -p "$STATE_DIR"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(now_iso)" "$1" "$2" "${v% *}" "${v#* }" >> "$STATE_DIR/usage.log"
+  printf '%s' "$v"
+}
+
+cmd_mark() {
+  local phase event v
+  phase="$(phase_arg "usage: mark --phase <N> [--event <name>]" "$@")" || exit 1
+  event="$(opt event "$@")"; event="${event:-mark}"
+  printf '%s' "$event" | grep -Eq '^[a-z0-9-]+$' || fail "--event must be lowercase letters, digits or -"
+  v="$(usage_snapshot "$phase" "$event")"
+  if [ -z "$v" ]; then echo "mark: Gemini quota unavailable (agy not found or no reply): nothing recorded"; return 0; fi
+  echo "mark: phase $phase, $event: Gemini 5h $(pct "${v% *}")% left, weekly $(pct "${v#* }")% left"
+}
+
+# ---- precheck
+
+# plan_tasks <plan file>: per task "T<TAB>type<TAB>name", then "C<TAB>line" for each line of its
+# <verify> command (blank edges, common indent, a code fence or single backticks removed), then
+# "F<TAB>path" for each entry of <files>
+plan_tasks() {
+  LC_ALL=C awk -v BOM="$BOM" '
+    function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    function inner(buf, tag,   o, s, c) {
+      o = index(buf, "<" tag ">"); if (!o) return ""
+      s = substr(buf, o + length(tag) + 2); c = index(s, "</" tag ">"); if (c) s = substr(s, 1, c - 1)
+      return s
+    }
+    function emitcmd(v,   n, L, s, e, i, m, t) {
+      n = split(v, L, "\n")
+      s = 1; while (s <= n && L[s] ~ /^[ \t]*$/) s++
+      e = n; while (e >= s && L[e] ~ /^[ \t]*$/) e--
+      if (s > e) return
+      if (e > s && trim(L[s]) ~ /^(```|~~~)/ && trim(L[e]) ~ /^(```|~~~)$/) {
+        s++; e--
+        while (s <= e && L[s] ~ /^[ \t]*$/) s++
+        while (e >= s && L[e] ~ /^[ \t]*$/) e--
+      }
+      m = -1
+      for (i = s; i <= e; i++) if (L[i] !~ /^[ \t]*$/) { match(L[i], /^[ \t]*/); if (m < 0 || RLENGTH < m) m = RLENGTH }
+      for (i = s; i <= e; i++) {
+        t = substr(L[i], m + 1); sub(/[ \t]+$/, "", t)
+        if (s == e && t ~ /^`[^`]+`$/) t = substr(t, 2, length(t) - 2)
+        print "C\t" t
+      }
+    }
+    function emit(   nm, f, n, L, i) {
+      nm = inner(buf, "name"); gsub(/\n/, " ", nm); print "T\t" ty "\t" trim(nm)
+      emitcmd(inner(buf, "verify"))
+      f = inner(buf, "files"); n = split(f, L, "\n")
+      for (i = 1; i <= n; i++) { t = trim(L[i]); gsub(/`/, "", t); sub(/^\.\//, "", t); if (t != "") print "F\t" t }
+    }
+    { if (NR == 1 && index($0, BOM) == 1) $0 = substr($0, 4); sub(/\r$/, "") }
+    !intask && /<task[ >]/ {
+      intask = 1; buf = ""; ty = ""
+      if (match($0, /type="[^"]*"/)) ty = substr($0, RSTART + 6, RLENGTH - 7)
+    }
+    intask { buf = buf $0 "\n" }
+    intask && /<\/task>/ { intask = 0; emit() }' "$1"
+}
+
+# run_check <out file> <timeout s> <program> args...: run from the project root with stdin closed,
+# output (stdout and stderr) to the file; prints the exit code (124 = timed out)
+run_check() {
+  local out="$1" t="$2" rc; shift 2
+  if command -v timeout >/dev/null 2>&1; then
+    (cd "$ROOT" && PYTHONIOENCODING=utf-8 PYTHONUTF8=1 timeout "$t" "$@" < /dev/null > "$out" 2>&1); rc=$?
+  else (cd "$ROOT" && PYTHONIOENCODING=utf-8 PYTHONUTF8=1 "$@" < /dev/null > "$out" 2>&1); rc=$?; fi
+  echo "$rc"
+}
+
+# out_tail <file> <lines>: the last lines of a command's output (CR and ANSI colours removed,
+# trailing blank lines dropped)
+out_tail() {
+  tr -d '\r' < "$1" | sed "s/$(printf '\033')\[[0-9;]*[A-Za-z]//g" \
+    | awk '{ L[++n] = $0 } END { while (n > 0 && L[n] ~ /^[ \t]*$/) n--; s = n - '"$2"' + 1; if (s < 1) s = 1; for (i = s; i <= n; i++) print L[i] }'
+}
+
+# check_python: a Python interpreter that works (python3 first), empty when none
+check_python() {
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then echo python3
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys' >/dev/null 2>&1; then echo python; fi
+}
+check_powershell() { if command -v powershell >/dev/null 2>&1; then echo powershell; elif command -v pwsh >/dev/null 2>&1; then echo pwsh; fi; }
+
+# fm_skip: awk prologue that drops a BOM, CRs and a leading YAML frontmatter (sets SKIP for those lines)
+FM_AWK='{ if (NR == 1 && index($0, BOM) == 1) $0 = substr($0, 4); sub(/\r$/, "") }
+  NR == 1 && $0 == "---" { infm = 1; next }
+  infm { if ($0 == "---") infm = 0; next }'
+FENCE_AWK='{ match($0, /^ */); if (RLENGTH <= 3 && substr($0, RLENGTH + 1) ~ /^(```|~~~)/) { fence = !fence; next } }'
+
+text_words() { LC_ALL=C awk -v BOM="$BOM" "$FM_AWK"' { n += NF } END { print n + 0 }' "$1"; }
+text_headings() {
+  LC_ALL=C awk -v BOM="$BOM" -v F="$2" "$FM_AWK $FENCE_AWK"'
+    !fence && /^#+([ \t]|$)/ { match($0, /^#+/); l = RLENGTH
+      if (l <= 6) { if (p && l > p + 1) print F ":" NR ": heading jumps from h" p " to h" l; p = l } }' "$1"
+}
+text_links() {  # prints "<line><TAB><target>" for every relative link target
+  LC_ALL=C awk -v BOM="$BOM" "$FM_AWK $FENCE_AWK"'
+    !fence { s = $0
+      while ((i = index(s, "](")) > 0) {
+        s = substr(s, i + 2); c = index(s, ")"); if (!c) break
+        t = substr(s, 1, c - 1); s = substr(s, c + 1); gsub(/^[ \t]+|[ \t]+$/, "", t)
+        if (substr(t, 1, 1) == "<") { t = substr(t, 2); sub(/>.*$/, "", t) } else sub(/[ \t].*$/, "", t)
+        if (t == "" || t ~ /^#/ || t ~ /^[A-Za-z][A-Za-z0-9+.-]*:/) continue
+        sub(/[#?].*$/, "", t); gsub(/%20/, " ", t); if (t != "") print NR "\t" t
+      } }' "$1"
+}
+text_banned() {  # text_banned <file> <rel> <terms file>
+  LC_ALL=C awk -v BOM="$BOM" -v F="$2" -v TF="$3" '
+    BEGIN { while ((getline l < TF) > 0) { sub(/\r$/, "", l); if (NR0++ == 0 && index(l, BOM) == 1) l = substr(l, 4)
+              gsub(/^[ \t]+|[ \t]+$/, "", l); if (l != "" && substr(l, 1, 1) != "#") { T[++nt] = l; LT[nt] = tolower(l) } } }
+    '"$FM_AWK"'
+    { low = tolower($0); for (i = 1; i <= nt; i++) if (index(low, LT[i])) print F ":" NR ": banned term \047" T[i] "\047" }' "$1"
+}
+
+# precheck_run <phase> <timeout>: runs the checks and writes .gsd/phases/<N>/PRECHECK.md; prints the
+# summary line and one line per failure
+precheck_run() {
+  local phase="$1" to="$2" dir="$ROOT/.gsd/phases/$1" md body tmp out f rec kind ty name cmd files="" rc st n
+  local np=0 nf=0 nm=0 ns=0 have=0 fails="" profs="" p d chk checks="" commit py psh tf rel rels ext probs cnt
+  md="$(mktemp)"; body="$(mktemp)"; tmp="$(mktemp)"; out="$(mktemp)"
+  commit="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)"; commit="${commit:-none}"
+  add_fail() { fails="${fails}  - $1
+"; }
+  # result section of one command: status line, command, output tail
+  emit_run() {  # emit_run <title> <command text> <exit code> <output file>
+    local title="$1" ctext="$2" code="$3" lines=20
+    case "$code" in
+      0) st="PASS"; np=$((np + 1)); lines=5 ;;
+      124) st="TIMEOUT (after ${to}s)"; nf=$((nf + 1)); add_fail "TIMEOUT $title" ;;
+      127) st="NOT A COMMAND (exit 127)"; ns=$((ns + 1)); add_fail "NOT A COMMAND $title" ;;
+      *) st="FAIL (exit $code)"; nf=$((nf + 1)); add_fail "FAIL $title (exit $code)" ;;
+    esac
+    { printf '### %s: %s\n\n~~~~\n%s\n~~~~\n\n' "$title" "$st" "$ctext"
+      if [ -s "$4" ] && [ -n "$(out_tail "$4" "$lines")" ]; then printf 'Output (last %s lines):\n\n~~~~\n%s\n~~~~\n\n' "$lines" "$(out_tail "$4" "$lines")"
+      else printf 'Output: none.\n\n'; fi; } >> "$body"
+  }
+  # --- task commands
+  printf '## Task commands\n\n' >> "$body"
+  run_task() {
+    [ "$have" = 1 ] || return 0
+    local title="$f: $name"
+    case "$ty" in
+      *checkpoint*) nm=$((nm + 1)); printf '### %s: MANUAL (%s task)\n\n' "$title" "$ty" >> "$body"; return 0 ;;
+    esac
+    if [ -z "$cmd" ]; then nm=$((nm + 1)); printf '### %s: NO VERIFY\n\nThe task has no <verify> command.\n\n' "$title" >> "$body"; return 0; fi
+    case "$(printf '%s' "$cmd" | head -n 1 | tr 'A-Z' 'a-z')" in
+      manual:*|rubric:*) nm=$((nm + 1)); printf '### %s: MANUAL\n\n~~~~\n%s\n~~~~\n\n' "$title" "$cmd" >> "$body"; return 0 ;;
+    esac
+    rc="$(run_check "$out" "$to" "${BASH:-bash}" -c "exec 2>&1
+$cmd")"
+    emit_run "$title" "$cmd" "$rc" "$out"
+  }
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    name=""; ty=""; cmd=""; have=0
+    plan_tasks "$dir/$f" > "$tmp"
+    while IFS= read -r rec; do
+      kind="${rec%%	*}"; rec="${rec#*	}"
+      case "$kind" in
+        T) run_task; have=1; ty="${rec%%	*}"; name="${rec#*	}"; cmd="" ;;
+        C) cmd="${cmd:+$cmd
+}$rec" ;;
+        F) case "
+$files
+" in *"
+$rec
+"*) ;; *) files="${files:+$files
+}$rec" ;; esac ;;
+      esac
+    done < "$tmp"
+    run_task
+  done <<EOF
+$(phase_files "$phase" '-PLAN\.md$')
+EOF
+  # --- profile checks
+  d="$(prof_default)"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    p="$(front_value "$dir/$f" profile)"; [ -n "$p" ] || p="$d"
+    in_list "$p" "$profs" || profs="${profs:+$profs }$p"
+  done <<EOF
+$(phase_files "$phase" '-PLAN\.md$')
+EOF
+  [ -n "$profs" ] || profs="$d"
+  for p in $profs; do
+    [ "$p" = auto ] && continue
+    [ -n "$(prof_file "$p")" ] || continue
+    for chk in $(front_value "$(prof_file "$p")" checks | tr ',[]' '   '); do in_list "$chk" "$checks" || checks="${checks:+$checks }$chk"; done
+  done
+  printf '## Profile checks\n\n' >> "$body"
+  if [ -z "$checks" ]; then printf 'None: the profiles of this phase (%s) define no checks.\n\n' "$(commas "$profs")" >> "$body"; fi
+  # text files listed in the plans' <files>
+  rels=""
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    case "$rel" in /*|[A-Za-z]:*|*'*'*) continue ;; esac
+    [ -f "$ROOT/$rel" ] || continue
+    rels="${rels:+$rels
+}$rel"
+  done <<EOF
+$files
+EOF
+  for chk in $checks; do
+    probs="$(mktemp)"; : > "$probs"; cnt=0
+    case "$chk" in
+      words|headings|links|banned) ;;
+      *) ns=$((ns + 1)); printf '### %s: SKIP (unknown check; built-in: words, headings, links, banned)\n\n' "$chk" >> "$body"; rm -f "$probs"; continue ;;
+    esac
+    if [ "$chk" = banned ] && [ ! -f "$ROOT/.gsd/checks/banned.txt" ]; then
+      ns=$((ns + 1)); printf '### banned: SKIP (no .gsd/checks/banned.txt: one term per line)\n\n' >> "$body"; rm -f "$probs"; continue
+    fi
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      ext="$(printf '%s' "${rel##*.}" | tr 'A-Z' 'a-z')"
+      case "$chk:$ext" in
+        words:md|words:markdown|words:txt) printf '%s words  %s\n' "$(text_words "$ROOT/$rel")" "$rel" >> "$probs"; cnt=$((cnt + 1)) ;;
+        headings:md|headings:markdown) text_headings "$ROOT/$rel" "$rel" >> "$probs"; cnt=$((cnt + 1)) ;;
+        links:md|links:markdown) cnt=$((cnt + 1))
+          while IFS="$(printf '\t')" read -r n t; do
+            [ -n "$n" ] || continue
+            case "$t" in /*) tf="$ROOT$t" ;; *) tf="$(dirname "$ROOT/$rel")/$t" ;; esac
+            [ -e "$tf" ] || printf '%s:%s: broken link %s\n' "$rel" "$n" "$t" >> "$probs"
+          done <<EOF2
+$(text_links "$ROOT/$rel")
+EOF2
+          ;;
+        banned:md|banned:markdown|banned:txt) text_banned "$ROOT/$rel" "$rel" "$ROOT/.gsd/checks/banned.txt" >> "$probs"; cnt=$((cnt + 1)) ;;
+      esac
+    done <<EOF
+$rels
+EOF
+    if [ "$cnt" -eq 0 ]; then ns=$((ns + 1)); printf '### %s: SKIP (no matching text file in the plans'"'"' <files>)\n\n' "$chk" >> "$body"
+    elif [ "$chk" = words ]; then printf '### words: INFO\n\n~~~~\n%s\n~~~~\n\n' "$(cat "$probs")" >> "$body"
+    elif [ -s "$probs" ]; then
+      nf=$((nf + 1)); n="$(grep -c . "$probs")"; add_fail "FAIL $chk ($n problem(s))"
+      { printf '### %s: FAIL (%s problem(s) in %s file(s))\n\n' "$chk" "$n" "$cnt"
+        head -n 20 "$probs" | sed 's/^/- /'
+        [ "$n" -gt 20 ] && printf -- '- (+%s more)\n' "$((n - 20))"
+        printf '\n'; } >> "$body"
+    else np=$((np + 1)); printf '### %s: PASS (%s file(s))\n\n' "$chk" "$cnt" >> "$body"; fi
+    rm -f "$probs"
+  done
+  # --- project checks
+  printf '## Project checks (.gsd/checks/)\n\n' >> "$body"
+  n=0
+  if [ -d "$ROOT/.gsd/checks" ]; then
+    py="$(check_python)"; psh="$(check_powershell)"
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      n=$((n + 1)); rel=".gsd/checks/$f"
+      case "$f" in
+        *.sh) rc="$(GSD_PHASE="$phase" run_check "$out" "$to" "${BASH:-bash}" "$rel" "$phase")" ;;
+        *.py) if [ -z "$py" ]; then ns=$((ns + 1)); printf '### %s: SKIP (no python)\n\n' "$f" >> "$body"; continue; fi
+              rc="$(GSD_PHASE="$phase" run_check "$out" "$to" "$py" "$rel" "$phase")" ;;
+        *.ps1) if [ -z "$psh" ]; then ns=$((ns + 1)); printf '### %s: SKIP (no PowerShell)\n\n' "$f" >> "$body"; continue; fi
+              rc="$(GSD_PHASE="$phase" run_check "$out" "$to" "$psh" -NoProfile -ExecutionPolicy Bypass -File "$rel" "$phase")" ;;
+      esac
+      emit_run "$f" "$rel $phase" "$rc" "$out"
+    done <<EOF
+$( (cd "$ROOT/.gsd/checks" && ls -1 2>/dev/null) | grep -E '\.(sh|py|ps1)$' | LC_ALL=C sort)
+EOF
+  fi
+  [ "$n" -gt 0 ] || printf 'None (scripts .sh, .py or .ps1 in .gsd/checks/ run here with the phase number).\n\n' >> "$body"
+  # --- write
+  { printf -- '---\nphase: %s\ngenerated_by: gsd-hyb precheck\ncommit: %s\nshell: bash\nresult: %s\n---\n\n' \
+      "$phase" "$commit" "$([ "$nf" -gt 0 ] && echo fail || echo pass)"
+    printf '# Phase %s precheck\n\n' "$phase"
+    printf 'Evidence gathered by running commands, not by a model (gsd-hyb precheck, %s).\n' "$(now_iso | cut -c1-10)"
+    printf 'While `commit:` matches HEAD, a PASS is evidence for the task it names: cite it instead of\n'
+    printf 'running the command again. Every FAIL, TIMEOUT and NOT A COMMAND needs a look. Must-haves are\n'
+    printf 'still judged by the verifier.\n\n'
+    printf 'Summary: %s pass, %s fail, %s manual, %s skipped.\n\n' "$np" "$nf" "$nm" "$ns"
+    awk '{ L[++n] = $0 } END { while (n > 0 && L[n] == "") n--; for (i = 1; i <= n; i++) print L[i] }' "$body"; } > "$md"
+  mkdir -p "$dir"; cp "$md" "$dir/PRECHECK.md"
+  rm -f "$md" "$body" "$tmp" "$out"
+  echo "precheck: $np pass, $nf fail, $nm manual, $ns skipped -> .gsd/phases/$phase/PRECHECK.md"
+  printf '%s' "$fails"
+}
+
+cmd_precheck() {
+  local phase to
+  phase="$(phase_arg "usage: precheck --phase <N> [--timeout <seconds>]" "$@")" || exit 1
+  to="$(opt timeout "$@")"; to="${to:-300}"
+  printf '%s' "$to" | grep -Eq '^[1-9][0-9]*$' || fail "--timeout must be a number of seconds"
+  [ -f "$CONF" ] || fail "no config"
+  [ -d "$ROOT/.gsd/phases/$phase" ] || fail "phase directory not found: .gsd/phases/$phase"
+  usage_snapshot "$phase" precheck > /dev/null
+  precheck_run "$phase" "$to"
+}
+
+# ---- report
+
+# cents <usd>: "0.68" -> 68
+cents_awk='function cents(s,   a, b, i) { if (s !~ /^[0-9]+(\.[0-9]+)?$/) return 0; i = index(s, ".")
+  if (!i) return s * 100; a = substr(s, 1, i - 1); b = substr(substr(s, i + 1) "00", 1, 2); return a * 100 + b }
+  function usd(c) { return sprintf("%d.%02d", int(c / 100), c % 100) }
+  function pc(x,   t) { t = int(x * 1000 + 0.5); return sprintf("%d.%d", int(t / 10), t % 10) }'
+
+# phase_rows: "phase<TAB>profiles<TAB>plans<TAB>gaps<TAB>verification" for every phase folder
+phase_rows() {
+  local ph f p d profs n g v
+  d="$(prof_default)"
+  while IFS= read -r ph; do
+    [ -n "$ph" ] || continue
+    profs=""; n=0; g=0
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      n=$((n + 1))
+      p="$(front_value "$ROOT/.gsd/phases/$ph/$f" profile)"; [ -n "$p" ] || p="$d"
+      in_list "$p" "$profs" || profs="${profs:+$profs }$p"
+      [ "$(front_value "$ROOT/.gsd/phases/$ph/$f" gap_closure)" = true ] && g=$((g + 1))
+    done <<EOF
+$(phase_files "$ph" '-PLAN\.md$')
+EOF
+    v="-"; [ -f "$ROOT/.gsd/phases/$ph/VERIFICATION.md" ] && { v="$(front_value "$ROOT/.gsd/phases/$ph/VERIFICATION.md" status)"; v="${v:-unknown}"; }
+    printf '%s\t%s\t%s\t%s\t%s\n' "$ph" "$(printf '%s' "${profs:--}" | tr ' ' ',')" "$n" "$g" "$v"
+  done <<EOF
+$(phases)
+EOF
+}
+
+# report_table <only phase or empty> <advice 0|1>
+report_table() {
+  local only="$1" adv="$2" thr
+  thr="$(get_c report.phase_cost_usd)"
+  { phase_rows | awk '{ print "P\t" $0 }'
+    [ -f "$STATE_DIR/claude-runs.log" ] && tr -d '\r' < "$STATE_DIR/claude-runs.log" | awk '{ print "C\t" $0 }'
+    [ -f "$STATE_DIR/usage.log" ] && tr -d '\r' < "$STATE_DIR/usage.log" | awk '{ print "U\t" $0 }'
+  } | LC_ALL=C awk -F'\t' -v ONLY="$only" -v ADV="$adv" -v THR="$thr" \
+      -v PE="$(get_c planner.engine)" -v PM="$(get_c planner.model)" -v EE="$(get_c executor.engine)" \
+      -v EM="$(get_c executor.model)" -v DE="$(get_c debugger.engine)" -v DM="$(get_c debugger.model)" "$cents_awk"'
+    $1 == "P" { n++; P[n] = $2; PR[n] = $3; PL[n] = $4; GP[n] = $5; VS[n] = $6; IX[$2] = n; next }
+    $1 == "C" { ph = $10; c = cents($8)
+      if (ph != "" && (ph in IX)) { CR[ph]++; CC[ph] += c; if ($3 == "escalation") ES[ph]++ } else { OR++; OC += c }
+      next }
+    $1 == "U" { m++; UP[m] = $3; U5[m] = $5 + 0; UW[m] = $6 + 0; next }
+    function gem(ph, W,   f, l, k, s, d, sum, apx) {
+      f = 0; l = 0; for (k = 1; k <= m; k++) if (UP[k] == ph) { if (!f) f = k; l = k }
+      if (!f) return "-"; s = (f > 1) ? f - 1 : f; if (s == l) return "-"
+      sum = 0; apx = ""
+      for (k = s + 1; k <= l; k++) { d = W ? UW[k - 1] - UW[k] : U5[k - 1] - U5[k]; if (d < 0) apx = "~"; else sum += d }
+      GS[W] += sum; GH[W] = 1; return apx pc(sum)
+    }
+    function row(a, b, c, d, e, f, g, h, i, j, k) { printf "%-6s %-16s %5s %4s %-12s %-8s %4s %7s %3s %7s %7s\n", a, b, c, d, e, f, g, h, i, j, k }
+    END {
+      print "gsd-hyb report"
+      print ""
+      row("phase", "profile", "plans", "gaps", "verification", "1st-pass", "runs", "usd", "esc", "5h", "week")
+      th = (THR ~ /^[0-9]+(\.[0-9]+)?$/) ? cents(THR) : -1
+      for (i = 1; i <= n; i++) {
+        ph = P[i]; fp = "-"
+        if (VS[i] == "passed") fp = (GP[i] > 0) ? "no" : "yes"; else if (VS[i] != "-") fp = "no"
+        FP[i] = fp
+        g5 = gem(ph, 0); gw = gem(ph, 1)
+        if (ONLY != "" && ph != ONLY) continue
+        row(ph, PR[i], PL[i], GP[i], VS[i], fp, CR[ph] + 0, usd(CC[ph] + 0), ES[ph] + 0, g5, gw)
+        tp += PL[i]; tg += GP[i]; tr += CR[ph]; tc += CC[ph]; te += ES[ph]
+        if (VS[i] != "-") { tv++; if (fp == "yes") ty++ }
+      }
+      if (ONLY == "") {
+        if (OR > 0) row("other", "-", "-", "-", "-", "-", OR, usd(OC), "-", "-", "-")
+        row("total", "", tp, tg, "", ty + 0 "/" tv + 0, tr + OR, usd(tc + OC), te, GH[0] ? pc(GS[0]) : "-", GH[1] ? pc(GS[1]) : "-")
+      }
+      print ""
+      print "runs, usd, esc: Claude runs, their cost at list price and escalations (other = runs without"
+      print "a phase). 5h, week: Gemini quota used, in % of the bucket, between the snapshots gsd-hyb takes"
+      print "(~ = the bucket refilled meanwhile, so the value is low). 1st-pass: verified with no gap plans."
+      if (!ADV) exit
+      # advice: suggestions only; the user decides
+      na = 0
+      for (i = 1; i <= n; i++) if (th >= 0 && CC[P[i]] > th) A[++na] = "phase " P[i] ": Claude cost " usd(CC[P[i]]) " USD is above report.phase_cost_usd=" THR "."
+      nv = 0; for (i = 1; i <= n; i++) if (VS[i] != "-") V[++nv] = i
+      if (nv >= 3) {
+        yes = 0; gaps = 0; esc = 0
+        for (k = nv - 2; k <= nv; k++) { i = V[k]; if (FP[i] == "yes") yes++; if (GP[i] > 0) gaps++; esc += ES[P[i]] }
+        if (yes == 3 && PE == "claude" && PM ~ /opus/) { s = PM; gsub(/opus/, "sonnet", s)
+          A[++na] = "planner: the last 3 phases passed verification first time with an Opus planner. To spend less, try `set planner.model=" s "` for the next phase." }
+        if (gaps >= 2 && EE == "gemini" && EM == "flash")
+          A[++na] = "executor: " gaps " of the last 3 phases needed gap-closure plans with the flash executor. Try `set executor.model=pro`."
+        if (esc >= 2) {
+          if (DE == "gemini" && DM == "flash") A[++na] = "debugger: escalation ran " esc " times in the last 3 phases. Try `set debugger.model=pro`."
+          else A[++na] = "debugger: escalation ran " esc " times in the last 3 phases: the debugger often needs help."
+        }
+      }
+      if (m > 0 && UW[m] < 0.2)
+        A[++na] = "Gemini weekly quota: " pc(UW[m]) "% left. To save it, route the executor to Claude until it refills (`set executor.engine=claude executor.model=claude-sonnet-5-5 executor.effort=medium`)."
+      print ""
+      if (na == 0) { print "advice: none (most rules need 3 verified phases)."; exit }
+      print "advice (suggestions only; apply one with /gsd-hyb or the set command, then apply):"
+      for (k = 1; k <= na; k++) print "  - " A[k]
+    }'
+}
+
+cmd_report() {
+  local only=""
+  [ -n "$(opt phase "$@")" ] && only="$(phase_arg "usage: report [--phase <N>]" "$@")"
+  [ -f "$CONF" ] || fail "no config"
+  [ -n "$(phases)" ] || { echo "report: no phases yet (.gsd/phases/ is empty)."; return 0; }
+  [ -z "$only" ] || [ -d "$ROOT/.gsd/phases/$only" ] || fail "phase directory not found: .gsd/phases/$only"
+  report_table "$only" 1
+}
+
+# phase_cost_warning <phase>: a warning line when the phase's Claude cost is above report.phase_cost_usd
+phase_cost_warning() {
+  local thr; thr="$(get_c report.phase_cost_usd)"
+  [ -n "$thr" ] && [ -f "$STATE_DIR/claude-runs.log" ] || return 0
+  tr -d '\r' < "$STATE_DIR/claude-runs.log" | LC_ALL=C awk -F'\t' -v ph="$1" -v THR="$thr" "$cents_awk"'
+    $9 == ph { c += cents($7) }
+    END { if (c > cents(THR)) print "WARNING: phase " ph " has used " usd(c) " USD of Claude (list price), above report.phase_cost_usd=" THR }'
+}
+
+# ---- handoff
+
+# roadmap_phases: "<number><TAB><title><TAB><profile>" for every "### Phase N: title" of ROADMAP.md
+roadmap_phases() {
+  [ -f "$ROOT/.gsd/ROADMAP.md" ] || return 0
+  LC_ALL=C awk -v BOM="$BOM" '
+    { if (NR == 1 && index($0, BOM) == 1) $0 = substr($0, 4); sub(/\r$/, "") }
+    /^##+[ \t]+Phase[ \t]+[0-9]/ {
+      if (num != "") print num "\t" tt "\t" pf
+      s = $0; sub(/^##+[ \t]+Phase[ \t]+/, "", s); num = s; sub(/[^0-9.].*$/, "", num); sub(/\.$/, "", num)
+      tt = substr(s, length(num) + 1); sub(/^[ \t]*[:.-]*[ \t]*/, "", tt); sub(/[ \t]+$/, "", tt); pf = ""; next }
+    num != "" && /^##?[ \t]/ { print num "\t" tt "\t" pf; num = ""; next }
+    num != "" && /^\*\*Profile:\*\*/ { pf = $0; sub(/^\*\*Profile:\*\*[ \t]*/, "", pf); sub(/[ \t]+$/, "", pf) }
+    END { if (num != "") print num "\t" tt "\t" pf }' "$ROOT/.gsd/ROADMAP.md"
+}
+
+# handoff_write: writes .gsd/HANDOFF.md for the last verified phase; prints one line
+handoff_write() {
+  local last="" ph rm t title="" nx="" ntitle="" nprof="" start v g open="" f s lint tmp
+  while IFS= read -r ph; do [ -n "$ph" ] && [ -f "$ROOT/.gsd/phases/$ph/VERIFICATION.md" ] && last="$ph"; done <<EOF
+$(phases)
+EOF
+  [ -n "$last" ] || { echo "handoff: no verified phase yet, nothing written."; return 0; }
+  rm="$(roadmap_phases)"
+  title="$(printf '%s\n' "$rm" | awk -F'\t' -v p="$last" '$1 == p { print $2; exit }')"
+  t="$(printf '%s\n' "$rm" | awk -F'\t' -v p="$last" 'f && $1 != "" { print; exit } $1 == p { f = 1 }')"
+  if [ -n "$t" ]; then nx="${t%%	*}"; t="${t#*	}"; ntitle="${t%%	*}"; nprof="${t#*	}"; fi
+  v="$(front_value "$ROOT/.gsd/phases/$last/VERIFICATION.md" status)"; v="${v:-unknown}"
+  g=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    [ "$(front_value "$ROOT/.gsd/phases/$last/$f" gap_closure)" = true ] && g=$((g + 1))
+    s="${f%-PLAN.md}-SUMMARY.md"; [ -f "$ROOT/.gsd/phases/$last/$s" ] || open="${open}
+  - \`.gsd/phases/$last/$f\` has no summary."
+  done <<EOF
+$(phase_files "$last" '-PLAN\.md$')
+EOF
+  [ "$v" = passed ] || open="${open}
+  - verification status is \`$v\`: gap closure is not finished."
+  lint="$(lint_phase "$last" | sed -n 's/^  - /  - lint: /p')"; [ -n "$lint" ] && open="${open}
+$lint"
+  usage_snapshot "$last" close > /dev/null
+  tmp="$(mktemp)"
+  { printf '# Handoff\n\n'
+    printf 'Written by gsd-hyb on %s when phase %s closed. In a new chat, read it right after\n' "$(now_iso | cut -c1-10)" "$last"
+    printf '`.gsd/STATE.md` (`/resume`): it is enough to continue without re-reading earlier phases.\n'
+    printf 'Regenerated at every phase close; not committed.\n\n'
+    printf -- '- **Last phase:** %s%s. Verification: %s' "$last" "${title:+ — $title}" "$v"
+    if [ "$v" = passed ]; then if [ "$g" -eq 0 ]; then printf ', first pass.\n'; else printf ', after %s gap-closure plan(s).\n' "$g"; fi; else printf '.\n'; fi
+    if [ -n "$nx" ]; then
+      start="/plan $nx"; [ -n "$(phase_files "$nx" '-PLAN\.md$')" ] && start="/execute $nx"
+      printf -- '- **Next phase:** %s%s. Profile: %s. Start with `%s`.\n' "$nx" "${ntitle:+ — $ntitle}" "${nprof:-not set in ROADMAP.md (default: $(prof_default))}" "$start"
+      printf -- '- **Read first:** `.gsd/SPEC.md`, the phase %s section of `.gsd/ROADMAP.md`, `.gsd/phases/%s/VERIFICATION.md`.\n' "$nx" "$last"
+    else
+      printf -- '- **Next phase:** none in ROADMAP.md: the milestone is done (`/complete-milestone`, then `/new-milestone`).\n'
+      printf -- '- **Read first:** `.gsd/SPEC.md`, `.gsd/ROADMAP.md`, `.gsd/phases/%s/VERIFICATION.md`.\n' "$last"
+    fi
+    printf -- '- **Profiles:** allowed %s; default %s.\n' "$(commas "$(prof_allowed)")" "$(prof_default)"
+    if [ -n "$open" ]; then printf -- '- **Open items:**%s\n' "$open"; else printf -- '- **Open items:** none.\n'; fi
+    printf '\n## Phase %s metrics\n\n~~~~\n' "$last"
+    report_table "$last" 0 | sed -n '3,4p'
+    printf '~~~~\n\nFull table and advice: `gsd-hyb report`.\n'
+  } > "$tmp"
+  cp "$tmp" "$ROOT/.gsd/HANDOFF.md"; rm -f "$tmp"
+  echo "handoff: .gsd/HANDOFF.md written (phase $last closed; next: ${nx:-none})."
+}
+
+cmd_handoff() {
+  [ -f "$CONF" ] || fail "no config"
+  handoff_write
 }
 
 # ------------------------------------------------------------------ anchors
@@ -1067,6 +1632,10 @@ case "$CMD" in
   detect) cmd_detect "$@" ;;
   check-anchors) cmd_check_anchors "$@" ;;
   lint-artifacts) cmd_lint_artifacts "$@" ;;
+  precheck) cmd_precheck "$@" ;;
+  report) cmd_report "$@" ;;
+  handoff) cmd_handoff "$@" ;;
+  mark) cmd_mark "$@" ;;
   install) cmd_install "$@" ;;
   init-config) cmd_init_config "$@" ;;
   set) cmd_set "$@" ;;
@@ -1077,5 +1646,5 @@ case "$CMD" in
   sync) cmd_sync ;;
   cleanup) cmd_cleanup "$@" ;;
   claude-run) cmd_claude_run "$@" ;;
-  *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

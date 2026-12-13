@@ -22,6 +22,22 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
 - `GSD_HYB_DRY_RUN=1` makes `claude-run` print the prompt it would send and exit; the parity test
   uses it to compare the prompts of the two scripts.
 - `status` and `detect` show the profiles.
+- **Precheck** (`precheck --phase N`): runs every task's `<verify>` command, the profile's checks
+  (`words`, `headings`, `links`, `banned`; new `checks:` line in each profile) and the scripts in
+  `.gsd/checks/`, and writes `.gsd/phases/N/PRECHECK.md`. The verifier gets a precheck block and
+  cites a PASS instead of re-running the command; `claude-run --role verifier` runs precheck before
+  the call. Commands run in bash (Git Bash on Windows) from both scripts, so results match.
+- **Report** (`report [--phase N]`, `/gsd-hyb report`): per phase, profiles, plans, gap-closure
+  plans, verification, first pass, Claude runs and cost, escalations, and Gemini quota used; then
+  advice (cheaper planner, stronger executor or debugger, cost above `report.phase_cost_usd`, low
+  Gemini quota). Suggestions only.
+- Gemini quota snapshots (`agy usage`) in `.gsd-hyb/usage.log`, taken by `claude-run`,
+  `lint-artifacts`, `precheck` and the handoff; `mark --phase N` takes one by hand.
+  `claude-runs.log` gains a phase column.
+- `report.phase_cost_usd` config key: `claude-run` warns when a phase's Claude cost goes above it.
+- **Handoff** (`handoff`, and `cleanup` at phase close): writes `.gsd/HANDOFF.md` (git-ignored) with
+  the closed phase, the next one, its profile, the command to start it, open items and metrics.
+  GSD's `/resume` reads it after `STATE.md`.
 - `docs/ROADMAP.md`: plan for profiles, quality levels, new roles and benchmarks (v1.1 → v1.2).
 - `check-anchors [--dir <path>]`: checks that every anchor in `patches.txt` exists exactly once in a
   GSD tree. `detect --remote` runs it against the upstream repository (`gsd.upstream_anchors`).

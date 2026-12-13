@@ -3,6 +3,7 @@ profile: design
 summary: Visual design expressed as files (SVG, CSS, layouts, tokens). Evidence is format and token checks plus a rubric scored on rendered output.
 artifacts: DESIGN_TOKENS.json, ASSETS.md
 commit_type: design
+checks: links
 ---
 
 # Profile: design
