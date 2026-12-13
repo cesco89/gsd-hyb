@@ -15,7 +15,7 @@ Written 2026-12-13, right after the v1.1.0 release.
 | Item | Value |
 |---|---|
 | Repo | `gsd-hyb/` inside the workspace `GSD Hybrid Orchestrator/`; remote `origin` = `https://github.com/cesco89/gsd-hyb.git` |
-| `main` | v1.1.0, commit `0cbec05`, pushed; tags `v1.0.0` and `v1.1.0` pushed |
+| `main` | v1.1.0 (tag on `0cbec05`) plus a README fix (`a587f10`, compact diagrams); tags `v1.0.0` and `v1.1.0` pushed |
 | Working branch | **`dev/v1.2`**, created from `main`; this file is its first commit; not pushed |
 | Old branch | `dev/v1.1` is merged into `main` and can be ignored (do not delete it without asking) |
 | Installed skill | `~/.gemini/config/skills/gsd-hyb/` = v1.1.0 (`SKILL.md`, `README.md`, `runtime/`); v1.0 backup in `~/.gemini/config/gsd-hyb-v1.0.0-backup/` |
