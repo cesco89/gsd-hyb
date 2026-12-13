@@ -82,14 +82,18 @@ Deliverable from us: a minimal agent file, a scratch project and a step-by-step 
 
 ## Phase 2 — Bench extension
 
-**2a. Claude-role bench, automated (no IDE needed: `claude-run` runs headless).**
-- [ ] Roles: planner, researcher, escalation. Variants: Opus medium, Sonnet medium, Sonnet high,
-      Haiku high. 3 repetitions each.
-- [ ] Planner and researcher judged **downstream**: their output goes through a fixed executor, and
-      hidden-test pass rate and gap closures are counted. Automated stage uses a fixed `claude -p`
-      Sonnet executor for ranking; the 2-3 finalists are re-run in the IDE with the real `flash`.
-- [ ] Escalation: a prepared debug state with a hard planted defect.
-- [ ] Metrics: quality, list cost and tokens (`claude-runs.log`), duration, **variance**.
+**2a. Claude-role bench, automated (no IDE needed: `claude-run` runs headless) — run on
+2026-12-13, results in [BENCH-2A.md](BENCH-2A.md).** Scaled down to save quota: 11 calls, about
+7 minutes. Gemini agents are never run headless (`agy -p`); only `claude -p`.
+- [x] Planner (code: Opus medium, Sonnet medium x2, Haiku high; writing: Sonnet medium) and
+      escalation (Sonnet high, Opus medium).
+- [x] Planners judged statically and **downstream**: one fixed Haiku executor, then hidden tests
+      and `precheck`.
+- [x] Escalation: a prepared debug state with two planted causes.
+- [x] Fixes from the results: `precheck` syntax check, planner rules (profile from the roadmap,
+      command-only `<verify>`, file names), escalation prompt (check every symptom).
+- [ ] Not covered: researcher, variance (3 runs per variant), a harder downstream task, escalation
+      re-run after the prompt change.
 
 **2b. Writing task `t4` (mini text adventure, text only).**
 - [ ] Engine and scene format given; task: write one act from a spec.

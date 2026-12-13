@@ -389,7 +389,8 @@ runs it before the call. It writes `.gsd/phases/N/PRECHECK.md` with:
 - every task's `<verify>` command, run from the project root in bash (Git Bash on Windows, for both
   scripts), with its exit code and the end of its output. The default timeout is 300 s per
   command. Tasks of type `checkpoint:*` and verify lines starting with `manual:` or `rubric:`
-  are left to the verifier; a line that is not a command shows up as NOT A COMMAND;
+  are left to the verifier; a line that is not a command, or not valid bash (a command with prose
+  after it), shows up as NOT A COMMAND;
 - the checks of the phase's profiles (the `checks:` line of each profile) on the text files listed
   in the plans' `<files>`:
 
@@ -537,7 +538,7 @@ Main config keys: `project.profiles`, `project.profile`, `<role>.engine` (`gemin
 | `WARNING: configured model … does not appear in the models used` | Your Claude plan did not serve that model. Pick a model your plan allows. |
 | A worktree is kept by `cleanup` | Read the reason. Unmerged commits or real changes are kept on purpose: merge or copy what you need, then run `cleanup` again. |
 | A subagent's `VERIFICATION.md` or `SUMMARY.md` is missing | Run `/gsd-hyb sync`. |
-| `NOT A COMMAND` in `PRECHECK.md` | A `<verify>` holds prose. Write a command, or start the line with `manual:` (or `rubric:` for a judgement) so precheck leaves it to the verifier. |
+| `NOT A COMMAND` in `PRECHECK.md` | A `<verify>` holds prose, or a command with prose after it (`pytest (exit 0)`: bash syntax error). Keep only the command and put the expected result in `<done>`, or start the line with `manual:` (or `rubric:` for a judgement) so precheck leaves it to the verifier. |
 | `TIMEOUT` in `PRECHECK.md` | The command did not end within the timeout (e.g. it starts a server). Make it finish, or run `precheck --timeout <seconds>`. |
 | Claude call fails with a usage-limit error | Plan limit reached. Wait, or use `subscription-then-api` with `GSD_HYB_ANTHROPIC_API_KEY` set. |
 

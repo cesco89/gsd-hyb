@@ -5,6 +5,15 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+### Changed
+- From bench 2a ([docs/BENCH-2A.md](docs/BENCH-2A.md)):
+  - `precheck` checks each `<verify>` with `bash -n` first, so a command with prose after it is
+    reported as NOT A COMMAND (bash syntax error), not as FAIL.
+  - Planners take each plan's profile from the phase's `**Profile:**` line in the roadmap and
+    explain any other; `<verify>` holds only commands (or one `manual:` / `rubric:` line).
+  - The escalation prompt checks every part of the symptom before returning `fixed`, and reports
+    causes it should not fix alone in `next:`.
+
 ### Added
 - **Profiles** (`runtime/profiles/`: `code`, `writing`, `research`, `data`, `design`, plus custom
   ones in `.agents/gsd-hyb/profiles/`). A profile tells every role how a kind of work is done and

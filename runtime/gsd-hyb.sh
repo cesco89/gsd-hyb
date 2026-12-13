@@ -1114,6 +1114,8 @@ precheck_run() {
       0) st="PASS"; np=$((np + 1)); lines=5 ;;
       124) st="TIMEOUT (after ${to}s)"; nf=$((nf + 1)); add_fail "TIMEOUT $title" ;;
       127) st="NOT A COMMAND (exit 127)"; ns=$((ns + 1)); add_fail "NOT A COMMAND $title" ;;
+      258) st="NOT A COMMAND (bash syntax error: keep only the command in <verify>, the expected output in <done>)"
+           ns=$((ns + 1)); add_fail "NOT A COMMAND $title (bash syntax error)" ;;
       *) st="FAIL (exit $code)"; nf=$((nf + 1)); add_fail "FAIL $title (exit $code)" ;;
     esac
     { printf '### %s: %s\n\n~~~~\n%s\n~~~~\n\n' "$title" "$st" "$ctext"
@@ -1132,8 +1134,10 @@ precheck_run() {
     case "$(printf '%s' "$cmd" | head -n 1 | tr 'A-Z' 'a-z')" in
       manual:*|rubric:*) nm=$((nm + 1)); printf '### %s: MANUAL\n\n~~~~\n%s\n~~~~\n\n' "$title" "$cmd" >> "$body"; return 0 ;;
     esac
-    rc="$(run_check "$out" "$to" "${BASH:-bash}" -c "exec 2>&1
-$cmd")"
+    # a <verify> that mixes the command with prose (e.g. "pytest (exit 0)") is not valid shell
+    if ! "${BASH:-bash}" -n -c "$cmd" < /dev/null > "$out" 2>&1; then rc=258
+    else rc="$(run_check "$out" "$to" "${BASH:-bash}" -c "exec 2>&1
+$cmd")"; fi
     emit_run "$title" "$cmd" "$rc" "$out"
   }
   while IFS= read -r f; do

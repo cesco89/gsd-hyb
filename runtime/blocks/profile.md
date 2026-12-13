@@ -4,7 +4,9 @@
 > 1. Find the profile(s) that apply to you:
 >    - executor: the `profile:` field in the frontmatter of your plan;
 >    - verifier: the `profile:` field of every `*-PLAN.md` of the phase;
->    - planner: every profile in `project.profiles`;
+>    - planner: every profile in `project.profiles`; the phase's `**Profile:**` line in
+>      `.gsd/ROADMAP.md` says which of them this phase uses. Give each plan one of those; a plan
+>      with any other profile states why in its objective;
 >    - any other role, and any plan without `profile:`: `project.profile`.
 >
 >    `project.profiles` and `project.profile` are in `.agents/gsd-hyb/config`; read it only when
@@ -14,5 +16,8 @@
 > 3. Read the section `## {{ROLE}}` of `.agents/gsd-hyb/profiles/<profile>.md` for each profile
 >    and follow it for the whole task. It adds to this agent's rules; on what counts as evidence
 >    or as done, the profile wins.
-> 4. Write `profile: <name>` in the frontmatter of every `.gsd/` file you create (plans,
+> 4. Planner: a task's `<verify>` holds only what precheck can run with bash, one or more
+>    command lines, or a single `manual: <check>` or `rubric: <criterion>` line. Never add prose
+>    to a command (not `pytest -q (exit 0)`): the expected result goes in `<done>`.
+> 5. Write `profile: <name>` in the frontmatter of every `.gsd/` file you create (plans,
 >    summaries, reports).

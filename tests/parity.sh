@@ -270,6 +270,11 @@ profile: code
 </task>
 
 <task type="auto">
+  <name>Command with prose after it</name>
+  <verify>python -m unittest -v (exit 0, output ends with OK)</verify>
+</task>
+
+<task type="auto">
   <name>Too slow</name>
   <verify>`sleep 20`</verify>
 </task>

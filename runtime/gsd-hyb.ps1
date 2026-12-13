@@ -1407,11 +1407,11 @@ function ConvertTo-WinArg([string]$a) {
 
 # run a script (bash -c, or a PowerShell file when there is no bash) from the project root with
 # stdin closed; returns @{ code (124 = timed out); out (stdout and stderr) }
-function Invoke-Check([string]$shell, [string]$script, [int]$timeout, [string]$phase) {
+function Invoke-Check([string]$shell, [string]$script, [int]$timeout, [string]$phase, [switch]$SyntaxOnly) {
     $sf = ""
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $shell
-    if ($shell -like "*bash*") { $psi.Arguments = "-c " + (ConvertTo-WinArg $script) }
+    if ($shell -like "*bash*") { $psi.Arguments = $(if ($SyntaxOnly) { "-n -c " } else { "-c " }) + (ConvertTo-WinArg $script) }
     else {
         $sf = Join-Path ([IO.Path]::GetTempPath()) ("gsd-hyb-check-" + [guid]::NewGuid().ToString("N") + ".ps1")
         Write-Text $sf $script
@@ -1528,6 +1528,10 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
             0 { $s = "PASS"; $st.p++; $lines = 5 }
             124 { $s = "TIMEOUT (after ${to}s)"; $st.f++; $script:fails += "  - TIMEOUT $title" }
             127 { $s = "NOT A COMMAND (exit 127)"; $st.s++; $script:fails += "  - NOT A COMMAND $title" }
+            258 {
+                $s = "NOT A COMMAND (bash syntax error: keep only the command in <verify>, the expected output in <done>)"
+                $st.s++; $script:fails += "  - NOT A COMMAND $title (bash syntax error)"
+            }
             default { $s = "FAIL (exit $code)"; $st.f++; $script:fails += "  - FAIL $title (exit $code)" }
         }
         [void]$body.Append("### ${title}: $s$nl$nl~~~~$nl$ctext$nl~~~~$nl$nl")
@@ -1550,7 +1554,10 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
             $cmd = $task.cmd -join $nl
             $first = $task.cmd[0].ToLowerInvariant(); if ($first.StartsWith("manual:") -or $first.StartsWith("rubric:")) { $st.m++; [void]$body.Append("### ${title}: MANUAL$nl$nl~~~~$nl$cmd$nl~~~~$nl$nl"); continue }
             $scr = if ($bash) { "exec 2>&1$nl$cmd" } else { "`$ErrorActionPreference = 'Continue'$nl& {$nl$cmd$nl} 2>&1$nl" + 'exit $LASTEXITCODE' + $nl }
-            $r = Invoke-Check $shellExe $scr $to ""
+            # a <verify> that mixes the command with prose (e.g. "pytest (exit 0)") is not valid shell
+            $r = $null
+            if ($bash) { $r = Invoke-Check $shellExe $cmd $to "" -SyntaxOnly; if ($r.code -ne 0) { $r.code = 258 } else { $r = $null } }
+            if ($null -eq $r) { $r = Invoke-Check $shellExe $scr $to "" }
             & $emit $title $cmd $r.code $r.out
         }
     }
