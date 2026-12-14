@@ -5,10 +5,11 @@ Goal: the best trade-off between **result quality** and **token use**, for any k
 
 Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a measurement
 
-Where we are (2026-12-13): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
-its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Open: bench
-2b (`t4`, Gemini runs from the IDE), an IDE run of acceptance and reviewer (level `quality`),
-phase 7 and phase 8.
+Where we are (2026-12-14): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
+its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Open:
+phase 7b (code hygiene, added 2026-12-14), then an IDE run of acceptance and reviewer (level
+`quality`) that also covers 7b, the hygiene bench (7b) together with bench 2b (`t4`, Gemini runs
+from the IDE), phase 7 and phase 8.
 
 ---
 
@@ -255,11 +256,94 @@ text partly in English, an untracked `__pycache__/`.
 
 **Exit:** `t5` complete with every integration check passing.
 
+## Phase 7b — Code hygiene: dependencies, reuse, clean code, refactor
+
+Goal: consistent, short and readable code across phases, with the evidence gathered by scripts
+(zero tokens) so that models spend tokens only on judgement. Applies to the `code` and `data`
+profiles; other profiles are unchanged. gsd-hyb never installs or chooses tools: it uses the
+project's own. One commit per step, each with a new parity scenario.
+
+**A. Clean-code rules, linter and tests** (small; ~0 tokens at runtime)
+- [ ] Profile rules (planner, executor, reviewer): only what the task needs, no speculative
+      functions or abstractions, plain names, a short comment only where the purpose is not
+      obvious. Reconciled with B/C: reuse what exists; extract a helper only at the second real use.
+- [ ] Keys `code.lint` and `code.test` (`auto` | `<command>` | `off`). `detect` proposes them from
+      the project's config (`package.json` scripts, eslint/biome, tsconfig, ruff/pytest in
+      `pyproject.toml`, `go.mod`, `Cargo.toml`); the wizard asks once. While `auto`, the end of a
+      wave detects again (new projects get their tools as declared dependencies, step B).
+- [ ] Executor: lint the files it touched before each task commit. New rule suppressions
+      (`noqa`, `eslint-disable`, `@ts-ignore`, ...) need a reason in the summary; the script counts
+      the new ones and reports them.
+- [ ] `precheck`: full test suite once plus the linter, with exit code and output tail in
+      PRECHECK.md. Baseline at phase start: only **new** lint problems in files changed by the
+      phase are FAIL (existing projects are not blocked by old debt); warnings are information.
+- [ ] Optional formatter (`code.format`): run by the script at the end of a wave, commit
+      `style(phase-N)`.
+
+**B. Dependencies decided in research and planning** (medium; ~0 tokens)
+- [ ] Researcher: a Dependencies section in RESEARCH.md (library, version, why, alternative
+      rejected).
+- [ ] Planner: `<deps>` per plan, the new packages that plan may add; `plan-check` validates it.
+- [ ] Executor: a package outside `<deps>` overrides GSD's Rule 3 (auto-fix "missing dependency")
+      with Rule 4: stop and return a checkpoint with the package, the reason, at least one
+      alternative (always including "no library: N lines of code") and the impact. The user decides.
+- [ ] Script guard: at the end of a wave `lint-artifacts` diffs the manifests (`package.json`,
+      `requirements.txt`, `pyproject.toml`; then `go.mod`, `Cargo.toml`) against the phase start;
+      an undeclared package is a FAIL in PRECHECK.
+
+**C. Reuse index and duplicates** (medium; likely saves tokens)
+- [ ] `index` command, a Python tool in `runtime/tools/` (as `asset.py`, so one implementation for
+      both scripts; skipped with a notice without Python): public definitions (Python, JS/TS
+      first) → `.gsd/CODE_INDEX.md`, one line per symbol (`file:line`, signature, first doc line).
+      Regenerated at the end of every wave.
+- [ ] Planner reads the index and lists `<reuse>` symbols per task; `plan-check` checks they
+      exist. The executor reads only those, not the whole index.
+- [ ] Duplicate detector (normalized N-line windows, hashed) and long-function warnings
+      (> N lines): reported in PRECHECK for the verifier and the reviewer.
+
+**D. `/refactor N`** (medium-large; tokens only when there is something to fix)
+- [ ] Key `refactor=off|manual|auto`: `manual` by default, `auto` only at level `quality` (after a
+      passing verifier). New workflow through a `file|` patch, new role `refactorer` (Claude or
+      Gemini, like the others).
+- [ ] Script baseline: `code.test` and `code.lint` must be green, otherwise refuse (no tests, no
+      refactor).
+- [ ] Script input: only the files changed in the phase (`git diff` from the phase start) and the
+      objective findings (duplicates, lint, long functions, `should-fix` in REVIEW.md). **No
+      findings, no model call.**
+- [ ] Behaviour-preserving changes only, one `refactor(phase-N)` commit each. Script gate: same
+      tests, plus acceptance checks when present; a red test resets to the baseline. No new
+      verifier run.
+
+**Hygiene bench (targeted matrix, decided 2026-12-14).** One code task with 2 phases, phase 2
+designed to need phase 1's functions. Preset C; Claude roles headless (`claude -p`), Gemini roles
+run by the user from the IDE (a kit like `../artist-test/`). Run together with bench 2b, sharing
+the harness.
+
+| Variant | Runs | Question |
+|---|---|---|
+| v1.1 balanced | 2 | baseline |
+| v1.2 balanced | 2 | does 7b improve consistency and quality? |
+| v1.2 economy | 2 | does economy + 7b match balanced (savings)? |
+| v1.2 quality | 1 | are refactor and the `pro` verifier worth their cost? (repeat only if borderline) |
+
+- Metrics, all by scripts: hidden tests, planted defects caught, gap closures, escalations;
+  duplicates, new lint problems, undeclared dependencies, long functions; Claude list USD, Gemini
+  quota (5 h and week), number of calls.
+- Decision rules written **before** the runs (as in 2a), e.g. "economy + 7b replaces balanced if
+  it loses at most 1 hidden test, has no more duplicates and costs at least 30% less".
+- Estimate: 14 IDE cycles, ~11–16 USD Claude list price, ~6–10% of the weekly Gemini quota.
+  Calibrate list USD against the Claude Pro weekly percentage during the `quality` IDE run.
+- After the matrix: decide whether more runs are needed (more repeats, a third phase, more variants).
+
+**Exit:** 7b implemented with parity passing; the `quality` IDE run shows deps checkpoint, index,
+`<reuse>` and refactor working; the targeted matrix done, presets and levels updated only where it
+shows a gain. Results in `docs/BENCH-7B.md`.
+
 ## Phase 8 — Release
 
 - [x] `v1.1.0` (2026-12-13): phases 0, 2a and 3-6, released from `dev/v1.1` to `main` and
       GitHub; README with flow diagrams; CHANGELOG; global skill re-installed.
-- [ ] `v1.2.0`: phase 7, bench 2b, the open items above. Plan and working rules in
+- [ ] `v1.2.0`: phases 7 and 7b, bench 2b, the open items above. Plan and working rules in
       `docs/NEXT-v1.2.0.md` on branch `dev/v1.2`.
 
 ---
@@ -267,7 +351,7 @@ text partly in English, an untracked `__pycache__/`.
 ## Dependencies
 
 ```
-0 ─► 1 (IDE spike) ─┬─► 5 ─► 6 ─► 7 ─► 8
+0 ─► 1 (IDE spike) ─┬─► 5 ─► 6 ─► 7b ─► 7 ─► 8
                     │
 0 ─► 2 (bench) ─────┤
 0 ─► 3 ─► 4 ────────┘

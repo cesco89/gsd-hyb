@@ -4,7 +4,8 @@ Read this first in a new session that continues gsd-hyb after v1.1.0. It says wh
 what is left, and how to work. The full plan and history are in [ROADMAP.md](ROADMAP.md); the
 user-facing behaviour is in [../README.md](../README.md) and [../CHANGELOG.md](../CHANGELOG.md).
 
-Written 2026-12-13, right after the v1.1.0 release.
+Written 2026-12-13, right after the v1.1.0 release. Updated 2026-12-14: phase 7b (code hygiene)
+added before the IDE runs and the benches; section 2 has the new order.
 
 ---
 
@@ -49,9 +50,28 @@ The user's Claude plan is a **Pro subscription** with a weekly quota. Before any
 "Claude-heavy", ask the user how much quota is left. List-price USD is only a proxy for comparing
 models.
 
-### 2.1 IDE run of the `quality` level (acceptance and reviewer) — Claude-heavy (medium)
+### 2.1 Phase 7b: code hygiene — code work (low quota)
 
-Never run in the IDE so far; covered only by the parity test and bench 5.
+Full plan in [ROADMAP.md](ROADMAP.md), phase 7b. Four steps, one commit each, each with a new
+parity scenario; show the plan of each step and wait for approval before starting it:
+- **A.** Clean-code rules in the `code` (and `data`) profile; keys `code.lint` / `code.test`
+  detected from the project's own config; `precheck` runs them, with a phase-start baseline so
+  only new lint problems fail.
+- **B.** Dependencies decided in research and planning: `<deps>` per plan, a package outside it
+  becomes a Rule 4 checkpoint with alternatives, and a script diffs the manifests at wave end.
+- **C.** `index` (Python tool in `runtime/tools/`): `.gsd/CODE_INDEX.md`, `<reuse>` per task,
+  duplicate and long-function warnings in PRECHECK.
+- **D.** `/refactor N` (`refactor=off|manual|auto`, `auto` only at `quality`): green baseline,
+  only the phase's files and objective findings, no findings no call, a red test resets.
+
+Start with step A. gsd-hyb never installs or chooses tools: it uses the project's own.
+
+### 2.2 IDE run of the `quality` level (acceptance, reviewer and 7b) — Claude-heavy (medium)
+
+Never run in the IDE so far; covered only by the parity test and bench 5. Run it after 7b, so the
+same run also covers 7b: the kit needs a plan that "needs" an undeclared library (checkpoint), code
+to reuse across tasks (`<reuse>`), and `refactor=auto`. Before it, the user notes the Claude weekly
+usage %, and after it again: with `report`'s list USD this calibrates list USD against the Pro quota.
 - Build an IDE kit like `artist-test/`: a folder `quality-test/` with `build.py` (GSD from
   `gsd-upstream/`, gsd-hyb from the repo, preset C, `--level quality`, profile `code`, a small SPEC
   and a 1-phase ROADMAP) and `CHECKLIST.md` in Italian.
@@ -65,7 +85,18 @@ Never run in the IDE so far; covered only by the parity test and bench 5.
   is to make the scripts' own status lines follow the language.
 - Exit: the order and the artifacts above, on one phase. Then update README's Known limitations.
 
-### 2.2 Bench 2b: writing task `t4` — Claude-heavy (large); Gemini part from the IDE only
+### 2.3 Hygiene bench (targeted matrix) and bench 2b — Claude-heavy (large); Gemini part from the IDE only
+
+Run the two benches in one round, sharing the harness.
+
+**Hygiene bench** (decided 2026-12-14; details in ROADMAP phase 7b): one code task with 2 phases,
+phase 2 designed to need phase 1's functions; preset C. Variants: v1.1 balanced ×2, v1.2 balanced
+×2, v1.2 economy ×2, v1.2 quality ×1 (repeat only if borderline). Metrics by scripts only; decision
+rules written before the runs. Estimate: 14 IDE cycles, ~11–16 USD list, ~6–10% of the weekly
+Gemini quota. After the matrix, decide with the user whether more runs are needed. Results in
+`docs/BENCH-7B.md`.
+
+**Bench 2b**, writing task `t4`:
 
 From ROADMAP phase 2. The original estimate (~72 Claude runs plus grader) is too much for the
 quota: scale it down as bench 2a was (one run per variant, the variants that answer a question).
@@ -82,7 +113,7 @@ quota: scale it down as bench 2a was (one run per variant, the variants that ans
 - Exit: a role × model × domain table, then presets per profile and per level updated only where
   the bench shows a gain. Results in `docs/BENCH-2B.md`.
 
-### 2.3 Phase 7: mixed projects — code work (low quota) plus one bench (Claude-heavy)
+### 2.4 Phase 7: mixed projects — code work (low quota) plus one bench (Claude-heavy)
 
 - Cross-profile contracts (scene files, `STORY_BIBLE.md`, `DESIGN_TOKENS.json`, `ASSETS.md`) and
   phase-level integration checks in `precheck`.
@@ -91,7 +122,7 @@ quota: scale it down as bench 2a was (one run per variant, the variants that ans
 - Bench task `t5`: mini adventure with engine, scenes and assets.
 - Exit: `t5` complete with every integration check passing.
 
-### 2.4 Smaller items
+### 2.5 Smaller items
 
 - `sync` copying images an artist left uncommitted in a worktree (deferred in phase 6; today
   `cleanup` keeps such a worktree and reports it).
@@ -99,7 +130,7 @@ quota: scale it down as bench 2a was (one run per variant, the variants that ans
   shows fewer gap closures.
 - Palette reduction in `asset`: only if a real project needs it.
 
-### 2.5 Release v1.2.0
+### 2.6 Release v1.2.0
 
 See section 4.
 
