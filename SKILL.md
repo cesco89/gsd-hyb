@@ -9,7 +9,7 @@ description: >-
   work is done and checked, and subagent-worktree cleanup. Default is the token-optimized preset
   C. Use when the user runs /gsd-hyb, asks to set up or change GSD models or profiles, install
   GSD, clean GSD worktrees, or asks what GSD phases cost and how to spend less.
-  Subcommands: /gsd-hyb status | verify | profile | report | cleanup | sync | restore.
+  Subcommands: /gsd-hyb status | verify | profile | tools | report | cleanup | sync | restore.
 ---
 
 # /gsd-hyb
@@ -60,6 +60,7 @@ If the user typed `/gsd-hyb <sub>`, run it directly and report, without the wiza
 | `status` | `HYB status` | Role table and billing. |
 | `verify` | `HYB verify` | If patches are missing (e.g. after GSD `/update`), offer `HYB apply`. |
 | `level` | `HYB set quality.level=<economy|balanced|quality>`, then `HYB apply` | Without an argument, show the current level (`HYB status`) and the three levels from setup step 4b; ask which one. Confirm before applying. A level rewrites the role models and plan-check options (engines stay); `custom` keeps the values as they are. |
+| `tools` | `HYB tools` | The project's code tools (linter, type checker, tests, formatter): configured value and what `auto` detects. To change one, follow setup step 3c. |
 | `profile` | see "Choosing profiles" below | Shows the current profiles, proposes new ones from SPEC.md, confirms, then `HYB set`. No `apply` needed: agents read the profiles at run time. |
 | `report` | `HYB report` | Per phase: profiles, plans, gap-closure plans, verification, first pass, Claude runs and cost (list price), escalations, Gemini quota used. Then advice lines. Show the table as is. For each advice line ask whether to apply it; apply only the confirmed ones with `HYB set ...` then `HYB apply`. Never change the config on your own. |
 | `cleanup` | `HYB cleanup --dry-run`, then `HYB cleanup` after the user confirms | Runs `sync` first, then removes only subagent worktrees that are merged and whose every changed file exists identically in the project (Antigravity copies the project's uncommitted files into each worktree; those do not block). Lists kept ones with the reason. Then commits GSD files left uncommitted under `.gsd/phases/` (plans, summaries, reports), committing only those paths, and writes `.gsd/HANDOFF.md` for the next chat. |
@@ -143,6 +144,23 @@ user that `/new-project` will ask for the profiles right after writing SPEC.md.
    short subagent each). Then check `python -c "import PIL"`: if it fails, tell the user the
    `asset` step needs `pip install pillow`. Suggest Git LFS for `assets/`
    (`git lfs track "assets/**"`). No → raster images stay checkpoint tasks for the user.
+
+### 3c. Code tools (only when `code` or `data` is among the profiles)
+
+gsd-hyb runs the project's own linter, type checker, test suite and formatter with scripts (no
+tokens); it never installs or chooses them. Run `HYB tools` and show its four lines. Explain in
+one message:
+- `auto` (default) detects each tool from the project's config files every time, so tools added
+  later (e.g. by the first phase of a new project) are picked up;
+- lint and type problems fail the phase only when they are new since the phase started; the
+  executor lints the files it changed before each commit;
+- the formatter runs at the end of each wave on the phase's changed files, and only when the
+  project has its own formatter config (for a new project: once the first phase adds it).
+Ask once: keep `auto` (recommended), give a command for a tool (e.g. a monorepo:
+`HYB set "code.test=npm --prefix web test"`), or turn one off (`HYB set code.format=off`). A
+config written by gsd-hyb 1.1 or older has no `code.*` keys and runs no code tools: on re-apply,
+offer `HYB set code.lint=auto code.typecheck=auto code.test=auto code.format=auto`. `HYB tools`
+needs Python 3 to detect; without it, tell the user to install it or give the commands.
 
 ### 4. Proposal: preset C (default)
 
@@ -308,6 +326,10 @@ Tell the user:
   command plus the profile's checks (word counts, heading levels, local links, banned terms from
   `.gsd/checks/banned.txt`) and any script in `.gsd/checks/`. It reads the results in
   `PRECHECK.md` instead of running each command itself, so verification costs fewer tokens.
+- **Code tools** (code and data plans): `plan-check` saves a baseline of the linter's output;
+  the executor runs `lint` before each commit; `precheck` runs the test suite and fails only on
+  new lint or type problems; the formatter (when the project has one) commits `style(phase-N)` at
+  the end of each wave. `/gsd-hyb tools` shows what runs.
 - **Report:** `/gsd-hyb report` shows cost, quota and first-pass rate per phase, with advice
   (e.g. a cheaper planner after 3 first-pass phases). Optional `report.phase_cost_usd` warns when
   a phase's Claude cost goes above it.

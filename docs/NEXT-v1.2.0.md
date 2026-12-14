@@ -64,7 +64,8 @@ parity scenario; show the plan of each step and wait for approval before startin
 - **D.** `/refactor N` (`refactor=off|manual|auto`, `auto` only at `quality`): green baseline,
   only the phase's files and objective findings, no findings no call, a red test resets.
 
-Start with step A. gsd-hyb never installs or chooses tools: it uses the project's own.
+Step A is done (2026-12-14; parity 158/158). Next: step B, which also covers the toolchain and the
+commands for languages `codetools.py` does not detect. gsd-hyb never installs or chooses tools.
 
 ### 2.2 IDE run of the `quality` level (acceptance, reviewer and 7b) — Claude-heavy (medium)
 

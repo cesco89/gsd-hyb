@@ -12,5 +12,8 @@
 >   show that the check itself is wrong (say why in VERIFICATION.md).
 > - When `.gsd/phases/N/REVIEW.md` exists, confirm or reject each `must-fix` finding with your own
 >   evidence; a confirmed one is a gap.
+> - Code tools (code and data plans): the test PASS covers the full suite; a lint or type FAIL
+>   lists only problems that are new in this phase, and each one is a gap. Check that every new
+>   rule suppression listed has its reason in the plan's summary.
 >
 > PRECHECK never decides a must-have: you do, against the codebase and the files themselves.

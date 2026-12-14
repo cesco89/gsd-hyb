@@ -64,6 +64,7 @@ result and roll back on failure.
 | Windows PowerShell 5.1+ **or** bash 3.2+ | The scripts | Windows uses `gsd-hyb.ps1`; macOS/Linux use `gsd-hyb.sh` |
 | `python3`, `python` or `node` | bash only: reads Claude's JSON output | PowerShell needs nothing extra |
 | `agy` CLI (optional) | Reads your Antigravity quota during setup | Without it the skill asks for your Google plan |
+| Python 3 (optional) | Code tools: detects the project's linter, tests and formatter and compares linter output (`tools/codetools.py`, standard library) | Projects with `code` or `data` plans. Without it, code tools are skipped with a note |
 | Python with Pillow (optional) | `asset`: places generated images at their size and format | Only for projects with generated images (`pip install pillow`). The `assets` check needs Python only |
 
 Tested with GSD **1.6.0** on Windows 10 (PowerShell 5.1 and Git Bash). The two scripts produce
@@ -438,6 +439,8 @@ language:
 3. **Existing config:** re-apply it (for example after GSD `/update`), change some roles, or start over.
    **Profiles:** proposed from your `SPEC.md` and confirmed by you (see [Profiles](#profiles)). With no
    SPEC yet, `/new-project` asks right after writing it.
+   **Code tools** (with `code` or `data`): the linter, type checker, tests and formatter it found;
+   keep `auto` or give your own commands (see [Code tools](#code-tools)).
 4. **Proposal:** preset C, or B, A, or role-by-role customization, then the
    [quality level](#quality-levels) (`balanced` recommended).
 5. **Role wizard:** for each role, the engine and model, then the effort for Claude roles.
@@ -479,6 +482,7 @@ Tips:
 | `/gsd-hyb verify` | Checks that every patch is in place; offers `apply` if not (for example after GSD `/update`). |
 | `/gsd-hyb level` | Shows the quality level and switches it (`economy`, `balanced`, `quality`) after you confirm. |
 | `/gsd-hyb profile` | Shows the project's profiles, proposes changes from `SPEC.md`, and sets them after you confirm. |
+| `/gsd-hyb tools` | The project's linter, type checker, tests and formatter: configured and detected. |
 | `/gsd-hyb report` | Cost, quota and verification per phase, with advice you can accept one by one. |
 | `/gsd-hyb sync` | Brings `.gsd/` artifacts that subagents wrote in their worktrees into the project. |
 | `/gsd-hyb cleanup` | Dry run first, then removes the subagent worktrees that hold nothing new, commits leftover GSD phase files and writes `.gsd/HANDOFF.md`. |
@@ -602,6 +606,7 @@ make them with GSD's own messages. Each commit includes **only** the listed path
 | After a successful `claude-run` for verification | `docs(phase-N): verification report` |
 | After a successful `claude-run` for execution (executor on Claude) | `docs(phase-N): plan summary` |
 | `cleanup` at phase close | `docs(phase-N): plans, summaries and reports`, one commit per phase with uncommitted `.gsd/phases/N/` files |
+| End of a wave, with a formatter (`code.format`) | `style(phase-N): format changed files`: only the phase's changed files that had no uncommitted changes |
 
 Code commits stay the executor's job: one `feat(phase-N): …` commit per task, as GSD requires.
 Calls that end with `blocked`, `needs_input`, `checkpoint` or `error` commit nothing.
@@ -636,6 +641,55 @@ runs it before the call. It writes `.gsd/phases/N/PRECHECK.md` with:
 The verifier cites a PASS instead of running the command again, as long as `commit:` in the file
 matches HEAD, and looks into every FAIL. It still judges every must-have itself. Commands cost no
 model tokens, so the verifier spends its tokens on judgement.
+
+### Code tools
+
+For plans with the `code` or `data` profile, gsd-hyb runs the **project's own** linter, type
+checker, test suite and formatter. It never installs or chooses them: research and planning
+decide the toolchain, and a new project gets it in its first phase like any other dependency.
+
+| Key | Values | Run by |
+|-----|--------|--------|
+| `code.lint` | `auto`, `off` or a command | `lint` (the executor, before each task commit) and `precheck` |
+| `code.typecheck` | `auto`, `off` or a command | the same |
+| `code.test` | `auto`, `off` or a command | `precheck`, once per phase |
+| `code.format` | `auto`, `off` or a command | the end of each wave (`lint-artifacts`) |
+
+`auto` detects the tool from the project's config files **each time** it is needed, so a tool
+added during a phase is used in that phase. `gsd-hyb tools` shows the result:
+
+| Project | test | lint | typecheck | format (only with the project's own config) |
+|---------|------|------|-----------|--------------------------------------------|
+| `package.json` (npm, pnpm, yarn, bun) | `scripts.test` | `scripts.lint`, or eslint / biome | `scripts.typecheck`, or `tsc --noEmit` with `tsconfig.json` | prettier or biome config |
+| Python (`pyproject.toml`, `setup.cfg`, …; runs through `uv run`, `poetry run` or `.venv`) | pytest config | ruff or flake8 config | mypy or pyright config | `[tool.ruff.format]` or `[tool.black]` |
+| `go.mod` | `go test ./...` | `golangci-lint run` with its config, else `go vet ./...` | — | `gofmt -w` (Go's standard, no config needed) |
+| `Cargo.toml` | `cargo test` | `cargo clippy` | — | `rustfmt` with `rustfmt.toml` |
+| `pom.xml` / `build.gradle(.kts)` (wrapper when present) | `mvn -q test` / `gradle test` | checkstyle, detekt or ktlint when configured | — | — |
+| `.sln`, `.csproj` | `dotnet test` | — | `dotnet build` (the compiler) | `dotnet format` with `.editorconfig` |
+| `composer.json` | `scripts.test`, or phpunit | `scripts.lint` | phpstan or psalm config | php-cs-fixer config |
+| `Gemfile` | `rspec`, or `rake test` | rubocop config | — | — |
+| `CMakeLists.txt` | configure, build, `ctest` | clang-tidy config | — | `clang-format` with `.clang-format` |
+| `pubspec.yaml` | `dart test` / `flutter test` | `dart analyze` / `flutter analyze` | — | `dart format` (Dart's standard) |
+| `Package.swift` | `swift test` | swiftlint config | — | swiftformat config |
+| `mix.exs` | `mix test` | credo config | — | `mix format` with `.formatter.exs` |
+
+Commands run from the project root in bash. **Any other language** works the same way: set the
+commands yourself, or let the first phase do it (research picks the toolchain, the setup task runs
+`set code.test=<command>`). The same applies to a monorepo, e.g.
+`set "code.test=npm --prefix web test"`. A config written by gsd-hyb 1.1 or older has no
+`code.*` keys and runs no code tools.
+
+- **Baseline.** `plan-check` writes `.gsd/phases/N/BASELINE.md` once, before the phase's code
+  changes: the base commit and the linter's problems as file plus message, without line numbers.
+- **New problems only.** `precheck` and `lint --phase N` compare the linter's output with the
+  baseline and keep only problems that are new, in files changed since the base commit. A problem
+  that only moved to another line is not new; old debt never blocks a phase. Each new problem is
+  a gap for the verifier.
+- **Suppressions.** New lines that silence a rule (`noqa`, `type: ignore`, `eslint-disable`,
+  `@ts-ignore`, `nolint`, …) are listed in PRECHECK.md; the summary must give the reason.
+- **Formatter.** At the end of each wave it runs on the phase's changed files that have no
+  uncommitted changes, then commits `style(phase-N)`. With `auto` it runs only when the project
+  has its own formatter config, so no style is guessed. If it fails, the files are restored.
 
 **Report.** `report` reads `.gsd/phases/`, `.gsd-hyb/claude-runs.log` and `.gsd-hyb/usage.log`:
 
@@ -703,6 +757,7 @@ earlier phases. `handoff` writes it on demand.
 | GSD workflows and agents (patched) | See [How it works](#how-it-works) | Yes |
 | `.gsd-hyb/` | Backups, sync backups, `claude-runs.log`, `usage.log` | No (ignored) |
 | `.gsd/phases/N/PRECHECK.md` | Precheck results | Yes, with the phase (`cleanup` and `claude-run` commit it) |
+| `.gsd/phases/N/BASELINE.md` | Linter problems before the phase (code tools) | Yes, with the phase |
 | `.gsd/HANDOFF.md` | Handoff for the next chat | No (ignored; regenerated) |
 | `.gsd/checks/` | Your project checks and `banned.txt` | Yes |
 | `.agents/agents/gsd-hyb-artist.md` | Image agent, only with `artist=on` (generated) | Yes |
@@ -740,6 +795,8 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `sync` | Bring `.gsd/` artifacts back from subagent worktrees |
 | `lint-artifacts --phase N` | Check that the phase's plans and reports carry a valid `profile:` (run at the end of each wave and after each `claude-run`) |
 | `precheck --phase N [--timeout S]` | Run the phase's verify commands, profile checks and `.gsd/checks/` scripts; write `PRECHECK.md` |
+| `lint [--phase N] [file...]` | The project's linter and type checker on the files (default: the files changed since the phase's base, or since HEAD); with `--phase`, only problems new since the phase started; exit 1 on problems |
+| `tools` | The code tools: configured value and what `auto` detects |
 | `asset --from F --to P [--size WxH] [--fit cover\|contain] [--format png\|jpg\|webp]` | Place a generated image in the project at its size and format (Python with Pillow) |
 | `plan-check --phase N` | Check the phase's plans before `/execute` (frontmatter, `<verify>` is valid bash, `<done>`, same-wave file conflicts, roadmap profile); write `PLAN-CHECK.md`; exit 1 on errors. The last line says whether the planner may fix them once |
 | `report [--phase N]` | Cost, quota and verification per phase, then advice |
@@ -750,6 +807,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 
 Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries` (`0|1`),
 `acceptance` (`on|off`), `reviewer` (`off|all|<profiles>`), `artist` (`on|off`), `artist.model` (`flash|pro|inherit`), `acceptance.model`, `reviewer.model` (and `.effort`),
+`code.lint`, `code.typecheck`, `code.test`, `code.format` (`auto|off|<command>`),
 `project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
 `chat.recommended`, `gemini.alias.{flash,pro,inherit}`, `claude.billing`,
 `claude.max_budget_usd`, `gemini.billing`, `claude.permission.readonly`,
@@ -822,6 +880,7 @@ gsd-hyb/
     ├── blocks/           # templates inserted into GSD files ({{PLACEHOLDERS}} filled from the config)
     ├── prompts/          # prompts for claude -p roles (_common.md + one per role)
     ├── profiles/         # code, writing, research, data, design: per-role rules and evidence
+    ├── tools/            # asset.py (images), codetools.py (code tools): shared by both scripts
     └── presets/          # A.conf, B.conf, C.conf (default)
 ```
 

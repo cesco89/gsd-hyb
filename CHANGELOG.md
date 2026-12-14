@@ -5,6 +5,29 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+### Added
+- **Code tools** for plans with the `code` or `data` profile: the project's own linter, type
+  checker, test suite and formatter, run by the scripts (no tokens). gsd-hyb never installs or
+  chooses them. Config keys `code.lint`, `code.typecheck`, `code.test`, `code.format`: `auto`
+  (detected from the project's config files each time, for npm/pnpm/yarn/bun, Python, Go, Rust,
+  Maven/Gradle, .NET, PHP, Ruby, CMake, Dart/Flutter, SwiftPM and Elixir), `off`, or a command
+  run in bash, for any other language. A config without the keys (1.1 and older)
+  runs no code tools. Text work in `runtime/tools/codetools.py` (Python 3, standard library).
+  - `plan-check` writes `.gsd/phases/N/BASELINE.md` once, before the phase's code changes: the
+    base commit and the linter and type checker problems (file and message, no positions).
+  - `precheck` adds a "Code tools" section: the test suite once, and the linter and type
+    checker, failing only on problems that are new since the base in the files the phase
+    changed; new rule suppressions (`noqa`, `eslint-disable`, `@ts-ignore`, ...) are listed.
+  - New subcommand `lint [--phase N] [file...]`, run by the executor before each task commit;
+    with `--phase`, only problems new since the phase started.
+  - `code.format`: at the end of each wave (`lint-artifacts`) the formatter runs on the phase's
+    changed files that have no uncommitted changes and commits `style(phase-N)`. `auto` runs it
+    only when the project has its own formatter config (`gofmt` for Go needs none).
+  - New subcommand `tools` (and `/gsd-hyb tools`): configured and detected tools; setup step 3c.
+- Clean-code rules in the `code` and `data` profiles: only what the task needs, plain code, reuse
+  before extracting, no rule suppression without a reason; the reviewer looks for dead code and
+  needless abstractions.
+
 ## [1.1.0] - 2026-12-13
 
 Profiles for non-code work, quality levels, token-free checks and reports, optional acceptance and

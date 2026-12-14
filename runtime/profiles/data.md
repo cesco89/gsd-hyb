@@ -33,9 +33,17 @@ allowed values, how missing values are handled.
 - Each task's `<verify>` re-runs the step from its inputs and prints the numbers it checks.
 - One commit per task: `data(phase-N): <task>` (large generated outputs stay out of git unless
   the plan says otherwise).
+- Keep pipeline code short and plain: one clear step per function, no abstraction the plan does
+  not need, a short comment only where the purpose is not obvious. Reuse existing steps.
+- Before each task commit, lint the files you changed:
+  `bash .agents/gsd-hyb/gsd-hyb.sh lint --phase <N> <files>` (PowerShell:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/gsd-hyb/gsd-hyb.ps1 lint --phase <N> <files>`).
+  Fix every problem it lists; never silence a rule without giving the reason in the summary.
 
 ## verifier
 
+- PRECHECK.md, Code tools: every lint or type problem listed as new is a gap; so is a new rule
+  suppression whose reason is not in its plan's summary.
 - Re-run the pipeline from the raw data in a clean state (delete generated outputs first), then
   compare every reported number with the regenerated one, within the stated tolerance.
 - Check that columns used in the analysis are described in `DATA_DICTIONARY.md`.

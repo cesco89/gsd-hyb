@@ -7,6 +7,8 @@
 #   gsd-hyb.sh lint-artifacts --phase <N>         check the profile of a phase's plans and reports
 #   gsd-hyb.sh precheck --phase <N> [--timeout S]  run the plans' verify commands and profile checks
 #   gsd-hyb.sh plan-check --phase <N>             check a phase's plans before /execute (no tokens)
+#   gsd-hyb.sh lint [--phase <N>] [file...]       the project's linter and type checker on these files
+#   gsd-hyb.sh tools                              the project's code tools: configured and detected
 #   gsd-hyb.sh asset --from <img> --to <path> [--size WxH] [--fit cover|contain]   place a generated image
 #   gsd-hyb.sh report [--phase <N>]               cost, quota, verification per phase, and advice
 #   gsd-hyb.sh handoff                            write .gsd/HANDOFF.md for the next chat
@@ -201,6 +203,9 @@ check_conf() {  # check_conf <file> -> prints errors
     x="$(get_c "$r.effort" "$f")"; in_list "$x" "low medium high xhigh max" || echo "$r.effort must be low|medium|high|xhigh|max (got '$x')"
   done
   x="$(get_c plan_check.retries "$f")"; [ -z "$x" ] || in_list "$x" "0 1" || echo "plan_check.retries must be 0 or 1 (got '$x')"
+  for m in lint typecheck test format; do
+    x="$(get_c "code.$m" "$f")"; in_list "$x" "on yes true" && echo "code.$m must be auto, off or a command (got '$x')"
+  done
   for x in claude.permission.readonly claude.permission.code; do
     in_list "$(get_c "$x" "$f")" "acceptEdits auto bypassPermissions" || echo "$x must be acceptEdits|auto|bypassPermissions"
   done
@@ -1075,6 +1080,7 @@ cmd_lint_artifacts() {
   [ -f "$CONF" ] || fail "no config"
   [ -d "$ROOT/.gsd/phases/$phase" ] || fail "phase directory not found: .gsd/phases/$phase"
   usage_snapshot "$phase" wave > /dev/null
+  code_format "$phase"
   lint_phase "$phase" || exit 1
 }
 
@@ -1405,6 +1411,8 @@ EOF
     else np=$((np + 1)); printf '### %s: PASS (%s file(s))\n\n' "$chk" "$cnt" >> "$body"; fi
     rm -f "$probs"
   done
+  # --- the project's own test suite, linter and type checker (code and data plans)
+  precheck_code "$phase"
   # --- project checks, then the phase's acceptance checks (written by the acceptance role)
   run_scripts() {  # run_scripts <dir relative to the root>: run its .sh, .py and .ps1 scripts; sets n
     local rdir="$1"
@@ -1547,6 +1555,7 @@ EOF2
     if [ -n "$warns" ]; then printf '%s' "$warns"; else printf 'None.\n'; fi
   } > "$dir/PLAN-CHECK.md"
   echo "plan-check: $np plan(s), $nt task(s), $ne error(s), $nw warning(s) -> .gsd/phases/$phase/PLAN-CHECK.md"
+  code_baseline "$phase"
   [ -n "$errs" ] && printf '%s' "$errs" | sed 's/^- /  - ERROR /'
   [ -n "$warns" ] && printf '%s' "$warns" | sed 's/^- /  - warning: /'
   if [ $ne -gt 0 ]; then
@@ -1557,6 +1566,281 @@ EOF2
     fi
   fi
   [ $ne -eq 0 ]
+}
+
+# ---- code tools (code and data profiles): the project's own linter, type checker, tests and
+# formatter (keys code.lint, code.typecheck, code.test, code.format). gsd-hyb never installs them.
+# tools/codetools.py does the text work (detection, problem keys, comparison), so both scripts
+# give the same bytes; the scripts run the commands and git.
+CODE_KINDS="lint typecheck test format"
+CODE_PY=""; CODE_DET=""
+# code_keys: true when the config has a code.* key (a gsd-hyb 1.1 config has none: tools off)
+code_keys() { local k; for k in $CODE_KINDS; do has_key "code.$k" && return 0; done; return 1; }
+codetools() { "$CODE_PY" "$RUNTIME_DIR/tools/codetools.py" "$@" | tr -d '\r'; }
+# code_init: find Python and detect the project's tools once per run
+code_init() {
+  [ -n "$CODE_PY" ] || CODE_PY="$(check_python)"
+  if [ -n "$CODE_PY" ] && [ -z "$CODE_DET" ]; then CODE_DET="$(codetools detect "$ROOT" "$CODE_PY")"; fi
+  return 0
+}
+# code_resolve <kind>: "<state><TAB><command><TAB><source>"; state = off | none | nopy | auto | set
+code_resolve() {
+  local v; v="$(get_c "code.$1")"
+  case "$v" in ""|off) printf 'off\t\t'; return 0 ;; esac
+  if [ "$v" != auto ]; then printf 'set\t%s\tconfig' "$v"; return 0; fi
+  [ -n "$CODE_PY" ] || { printf 'nopy\t\t'; return 0; }
+  printf '%s\n' "$CODE_DET" | awk -F '\t' -v k="$1" '$1 == k { f = 1; if ($2 == "") printf "none\t\t"; else printf "auto\t%s\t%s", $2, $3 }
+    END { if (!f) printf "none\t\t" }'
+}
+# code_phase_on <phase>: true when code tools apply (code.* keys, and a code or data plan in the phase)
+code_phase_on() {
+  local f p d
+  code_keys || return 1
+  d="$(prof_default)"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    p="$(front_value "$ROOT/.gsd/phases/$1/$f" profile)"; [ -n "$p" ] || p="$d"
+    case "$p" in code|data) return 0 ;; esac
+  done <<EOF
+$(phase_files "$1" '-PLAN\.md$')
+EOF
+  return 1
+}
+# code_base <phase>: the base commit of BASELINE.md when git knows it, else empty
+code_base() {
+  local c; c="$(front_value "$ROOT/.gsd/phases/$1/BASELINE.md" commit)"
+  [ -n "$c" ] && git -C "$ROOT" rev-parse -q --verify "$c^{commit}" >/dev/null 2>&1 && printf '%s' "$c"
+  return 0
+}
+# code_changed <base or empty>: project files changed since the base (since HEAD when empty), plus
+# untracked ones; .gsd/ and .agents/ excluded; byte order
+code_changed() {
+  { git -C "$ROOT" -c core.quotepath=off diff --name-only "${1:-HEAD}" 2>/dev/null
+    git -C "$ROOT" -c core.quotepath=off ls-files --others --exclude-standard 2>/dev/null; } | tr -d '\r' \
+    | grep -Ev '^\.(gsd|agents|agent|gemini|gsd-hyb)/' \
+    | while IFS= read -r f; do [ -f "$ROOT/$f" ] && printf '%s\n' "$f"; done | LC_ALL=C sort -u
+}
+# phase_plan_files <phase>: existing files named in the <files> of the phase's plans; byte order
+phase_plan_files() {
+  local f rec
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    plan_tasks "$ROOT/.gsd/phases/$1/$f" | while IFS= read -r rec; do
+      case "$rec" in F"	"*) rec="${rec#F	}"; case "$rec" in /*|[A-Za-z]:*|*'*'*) ;; *) [ -f "$ROOT/$rec" ] && printf '%s\n' "$rec" ;; esac ;; esac
+    done
+  done <<EOF | LC_ALL=C sort -u
+$(phase_files "$1" '-PLAN\.md$')
+EOF
+}
+# run_code <command> <out file> <timeout s>: run a code tool from the project root in bash; prints the exit code
+run_code() { run_check "$2" "$3" "${BASH:-bash}" -c "exec 2>&1
+$1"; }
+
+# code_baseline <phase>: write .gsd/phases/<N>/BASELINE.md once, while the phase's code is untouched
+# (plan-check runs before /execute); prints one line
+code_baseline() {
+  local phase="$1" f="$ROOT/.gsd/phases/$1/BASELINE.md" base kind res state cmd rc out keys n fm="" secs="" sum=""
+  code_phase_on "$phase" || return 0
+  [ -f "$f" ] && return 0
+  base="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)"; [ -n "$base" ] || return 0
+  code_init
+  out="$(mktemp)"; keys="$(mktemp)"
+  for kind in lint typecheck; do
+    res="$(code_resolve "$kind")"; state="${res%%	*}"; res="${res#*	}"; cmd="${res%%	*}"
+    case "$state" in off|none|nopy) fm="$fm$kind: $state
+"; sum="$sum, $kind $state"; continue ;; esac
+    [ -n "$CODE_PY" ] || { fm="$fm$kind: nopy
+"; sum="$sum, $kind nopy"; continue; }
+    rc="$(run_code "$cmd" "$out" 300)"
+    codetools problems "$ROOT" "$out" > "$keys"; n="$(grep -c . "$keys")"
+    fm="$fm$kind: $cmd
+${kind}_exit: $rc
+"
+    secs="$secs## $kind ($n problem(s), exit $rc)
+
+~~~~
+$(cat "$keys")
+~~~~
+
+"
+    sum="$sum, $kind $n problem(s)"
+  done
+  { printf -- '---\nphase: %s\ngenerated_by: gsd-hyb plan-check\ncommit: %s\n%s---\n\n' "$phase" "$base" "$fm"
+    printf '# Phase %s baseline\n\nThe code before the phase'"'"'s plans ran, written once by plan-check (a gap-closure re-plan keeps\nit). precheck counts a lint or type problem as new only when it is not listed here; the lists hold\nfile and message without positions.\n' "$phase"
+    [ -n "$secs" ] && printf '\n%s' "$secs" | awk '{ L[++n] = $0 } END { while (n > 0 && L[n] == "") n--; for (i = 1; i <= n; i++) print L[i] }'
+  } > "$f"
+  rm -f "$out" "$keys"
+  echo "baseline: commit $base; ${sum#, } -> .gsd/phases/$phase/BASELINE.md"
+}
+
+# precheck_code <phase>: the "Code tools" section of PRECHECK.md (runs inside precheck_run and uses
+# its body, out, to, counters, add_fail and emit_run)
+precheck_code() {
+  local phase="$1" bfile base filesf cmpf kind res state cmd rc tot inb nnew old bexit nch sup n
+  code_phase_on "$phase" || return 0
+  code_init
+  bfile="$ROOT/.gsd/phases/$phase/BASELINE.md"; base="$(code_base "$phase")"
+  filesf="$(mktemp)"; cmpf="$(mktemp)"
+  if [ -n "$base" ]; then code_changed "$base" > "$filesf"; else phase_plan_files "$phase" > "$filesf"; fi
+  nch="$(grep -c . "$filesf")"
+  printf '## Code tools\n\n' >> "$body"
+  if [ -n "$base" ]; then
+    printf 'Base: commit %s (BASELINE.md, written by plan-check before the phase ran); %s file(s) changed\nsince then. A lint or type problem fails only when it is new in one of those files.\n\n' "$base" "$nch" >> "$body"
+  else
+    printf "Base: none (no BASELINE.md from plan-check). The %s file(s) in the plans' <files> count as changed,\nand every lint or type problem in them fails.\n\n" "$nch" >> "$body"
+  fi
+  for kind in test lint typecheck; do
+    res="$(code_resolve "$kind")"; state="${res%%	*}"; res="${res#*	}"; cmd="${res%%	*}"
+    case "$state" in
+      off) printf '### %s: OFF (code.%s=off)\n\n' "$kind" "$kind" >> "$body"; continue ;;
+      none) ns=$((ns + 1)); printf '### %s: SKIP (code.%s=auto: nothing detected; set code.%s=<command>)\n\n' "$kind" "$kind" "$kind" >> "$body"; continue ;;
+      nopy) ns=$((ns + 1)); printf '### %s: SKIP (code.%s=auto needs Python 3 to detect the tool)\n\n' "$kind" "$kind" >> "$body"; continue ;;
+    esac
+    if [ "$kind" != test ] && [ -z "$CODE_PY" ]; then ns=$((ns + 1)); printf '### %s: SKIP (comparing its output with the base needs Python 3)\n\n' "$kind" >> "$body"; continue; fi
+    rc="$(run_code "$cmd" "$out" "$to")"
+    case "$kind:$rc" in test:*|*:0|*:124|*:127) emit_run "$kind" "$cmd" "$rc" "$out"; continue ;; esac
+    if [ -n "$base" ]; then codetools compare "$ROOT" "$out" "$filesf" "$bfile" "$kind" > "$cmpf"
+    else codetools compare "$ROOT" "$out" "$filesf" - "$kind" > "$cmpf"; fi
+    read -r _ tot inb nnew old < "$cmpf"
+    if [ "${nnew:-0}" -gt 0 ]; then
+      nf=$((nf + 1)); add_fail "FAIL $kind ($nnew new problem(s))"
+      { printf '### %s: FAIL (%s new problem(s) in the changed files, exit %s)\n\n~~~~\n%s\n~~~~\n\n' "$kind" "$nnew" "$rc" "$cmd"
+        sed -n '2,21p' "$cmpf" | sed 's/^/- /'
+        [ "$nnew" -gt 20 ] && printf -- '- (+%s more)\n' "$((nnew - 20))"
+        printf '\n'; } >> "$body"
+    elif [ "${tot:-0}" -gt 0 ]; then
+      printf '### %s: INFO (exit %s, but no new problem in the changed files: %s problem(s) in other files or\nalready at the base)\n\n~~~~\n%s\n~~~~\n\n' "$kind" "$rc" "$tot" "$cmd" >> "$body"
+    else
+      bexit="$(front_value "$bfile" "${kind}_exit")"
+      if [ -n "$base" ] && [ -n "$bexit" ] && [ "$bexit" != 0 ]; then
+        { printf '### %s: INFO (exit %s, as at the base (exit %s); no problem names a project file)\n\n~~~~\n%s\n~~~~\n\n' "$kind" "$rc" "$bexit" "$cmd"
+          printf 'Output (last 5 lines):\n\n~~~~\n%s\n~~~~\n\n' "$(out_tail "$out" 5)"; } >> "$body"
+      else emit_run "$kind" "$cmd" "$rc" "$out"; fi
+    fi
+  done
+  # new rule suppressions since the base (noqa, eslint-disable, @ts-ignore, ...)
+  if [ -n "$base" ] && [ -n "$CODE_PY" ]; then
+    git -C "$ROOT" -c core.quotepath=off diff -U0 --no-color --no-ext-diff --output="$cmpf" "$base" >/dev/null 2>&1 || : > "$cmpf"
+    git -C "$ROOT" -c core.quotepath=off ls-files --others --exclude-standard 2>/dev/null | tr -d '\r' > "$filesf"
+    sup="$(codetools suppressions "$ROOT" "$cmpf" "$filesf")"
+    if [ -z "$sup" ]; then printf '### suppressions: none new\n\n' >> "$body"
+    else
+      n="$(printf '%s\n' "$sup" | grep -c .)"
+      { printf '### suppressions: INFO (%s new: each needs a reason in the summary of its plan)\n\n' "$n"
+        printf '%s\n' "$sup" | head -n 20 | sed 's/^/- /'
+        [ "$n" -gt 20 ] && printf -- '- (+%s more)\n' "$((n - 20))"
+        printf '\n'; } >> "$body"
+    fi
+  fi
+  rm -f "$filesf" "$cmpf"
+}
+
+# code_format <phase>: the end-of-wave formatter, on the phase's changed files that have no
+# uncommitted changes; commits style(phase-N) when it changed something; prints one line
+code_format() {
+  local phase="$1" res state cmd base filesf ff out f n rc q="" changed h
+  local -a arr
+  code_phase_on "$phase" || return 0
+  code_init
+  res="$(code_resolve format)"; state="${res%%	*}"; res="${res#*	}"; cmd="${res%%	*}"
+  case "$state" in
+    off|none) return 0 ;;
+    nopy) echo "format: skipped (code.format=auto needs Python 3)"; return 0 ;;
+  esac
+  [ -n "$CODE_PY" ] || { echo "format: skipped (needs Python 3)"; return 0; }
+  base="$(code_base "$phase")"; filesf="$(mktemp)"; ff="$(mktemp)"; out="$(mktemp)"
+  if [ -n "$base" ]; then code_changed "$base"; else phase_plan_files "$phase"; fi \
+    | while IFS= read -r f; do [ -z "$(git -C "$ROOT" status --porcelain -- "$f" 2>/dev/null)" ] && printf '%s\n' "$f"; done > "$filesf"
+  codetools format-files "$cmd" "$filesf" > "$ff"
+  arr=(); while IFS= read -r f; do [ -n "$f" ] && arr+=("$f"); done < "$ff"
+  n="${#arr[@]}"
+  if [ "$n" -eq 0 ]; then echo "format: nothing to format"; rm -f "$filesf" "$ff" "$out"; return 0; fi
+  for f in "${arr[@]}"; do q="$q '$(printf '%s' "$f" | sed "s/'/'\\\\''/g")'"; done
+  rc="$(run_code "$cmd$q" "$out" 300)"
+  if [ "$rc" != 0 ]; then
+    git -C "$ROOT" checkout -q -- "${arr[@]}" 2>/dev/null
+    echo "format: failed (exit $rc), files restored: $(out_tail "$out" 1)"
+  else
+    changed="$(git -C "$ROOT" status --porcelain -- "${arr[@]}" 2>/dev/null | grep -c .)"
+    if [ "$changed" -eq 0 ]; then echo "format: no change ($n file(s))"
+    elif git -C "$ROOT" add -- "${arr[@]}" >/dev/null 2>&1 && git -C "$ROOT" commit -q -m "style(phase-$phase): format changed files" -- "${arr[@]}" >/dev/null 2>&1; then
+      h="$(git -C "$ROOT" rev-parse --short HEAD)"; echo "format: $changed file(s) reformatted, committed style(phase-$phase) ($h)"
+    else echo "WARNING: format changed $changed file(s) but could not commit them (commit them yourself)"; fi
+  fi
+  rm -f "$filesf" "$ff" "$out"
+}
+
+# lint [--phase N] [file...]: the project's linter and type checker on the given files (default:
+# the files changed since the phase's base, or since HEAD); with --phase, only problems new since
+# the phase start. Run by the executor before each task commit.
+cmd_lint() {
+  local u="usage: lint [--phase <N>] [file...]" phase="" files="" f base="" bfile="-" filesf out cmpf kind res state cmd rc tot inb nnew old any=0 bad=0 nfl lab
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --phase) { [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; } || fail "$u"; phase="$2"; shift 2 ;;
+      --*) fail "$u" ;;
+      *) files="$files$1
+"; shift ;;
+    esac
+  done
+  [ -z "$phase" ] || printf '%s' "$phase" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || fail "$u"
+  [ -f "$CONF" ] || fail "no config"
+  if ! code_keys; then echo "lint: off (no code.* keys in the config: set code.lint=auto to use the project's linter)"; return 0; fi
+  code_init
+  if [ -n "$phase" ]; then base="$(code_base "$phase")"; [ -n "$base" ] && bfile="$ROOT/.gsd/phases/$phase/BASELINE.md"; fi
+  filesf="$(mktemp)"; out="$(mktemp)"; cmpf="$(mktemp)"
+  if [ -n "$files" ]; then printf '%s' "$files" | tr -d '\r' | sed 's|\\|/|g; s|^\./||' | grep . | LC_ALL=C sort -u > "$filesf"
+  else code_changed "$base" > "$filesf"; fi
+  nfl="$(grep -c . "$filesf")"
+  lab="problem(s)"; [ -n "$base" ] && lab="new problem(s) since the phase start"
+  for kind in lint typecheck; do
+    res="$(code_resolve "$kind")"; state="${res%%	*}"; res="${res#*	}"; cmd="${res%%	*}"
+    case "$state" in
+      off|none) continue ;;
+      nopy) echo "$kind: skipped (code.$kind=auto needs Python 3 to detect the tool)"; continue ;;
+    esac
+    [ -n "$CODE_PY" ] || { echo "$kind: skipped (needs Python 3)"; continue; }
+    any=1
+    rc="$(run_code "$cmd" "$out" 300)"
+    case "$rc" in
+      0) echo "$kind: ok ($cmd)"; continue ;;
+      124) echo "$kind: TIMEOUT after 300s ($cmd)"; bad=1; continue ;;
+      127) echo "$kind: NOT A COMMAND (exit 127): $cmd"; out_tail "$out" 3 | sed 's/^/  /'; bad=1; continue ;;
+    esac
+    codetools compare "$ROOT" "$out" "$filesf" "$bfile" "$kind" > "$cmpf"
+    read -r _ tot inb nnew old < "$cmpf"
+    if [ "${nnew:-0}" -gt 0 ]; then
+      bad=1; echo "$kind: $nnew $lab in $nfl file(s) ($cmd)"
+      sed -n '2,31p' "$cmpf" | sed 's/^/  /'
+      [ "$nnew" -gt 30 ] && echo "  (+$((nnew - 30)) more)"
+    elif [ "${tot:-0}" -gt 0 ]; then echo "$kind: ok in $nfl file(s) ($tot problem(s) in other files or from before the phase)"
+    else bad=1; echo "$kind: FAIL (exit $rc), no problem names a project file; last lines:"; out_tail "$out" 5 | sed 's/^/  /'; fi
+  done
+  rm -f "$filesf" "$out" "$cmpf"
+  [ "$any" = 1 ] || echo "lint: off (code.lint and code.typecheck are off or found nothing to run)"
+  [ "$bad" = 0 ]
+}
+
+# tools: the code tools gsd-hyb will run, as configured and as detected
+cmd_tools() {
+  local kind res state cmd src
+  [ -f "$CONF" ] || fail "no config"
+  if ! code_keys; then
+    echo "code tools: off (the config has no code.* keys, as in gsd-hyb 1.1 and older)"
+    echo "turn them on: set code.lint=auto code.typecheck=auto code.test=auto code.format=auto"
+    return 0
+  fi
+  code_init
+  for kind in $CODE_KINDS; do
+    res="$(code_resolve "$kind")"; state="${res%%	*}"; res="${res#*	}"; cmd="${res%%	*}"; src="${res#*	}"
+    case "$state" in
+      off) echo "code.$kind: off" ;;
+      none) echo "code.$kind: auto -> nothing detected" ;;
+      nopy) echo "code.$kind: auto -> unknown (detection needs Python 3)" ;;
+      auto) echo "code.$kind: auto -> $cmd (from $src)" ;;
+      set) echo "code.$kind: $cmd" ;;
+    esac
+  done
 }
 
 # asset --from <image> --to <path> [--size WxH] [--fit cover|contain] [--format F]: copy a generated
@@ -1940,6 +2224,8 @@ case "$CMD" in
   lint-artifacts) cmd_lint_artifacts "$@" ;;
   precheck) cmd_precheck "$@" ;;
   plan-check) cmd_plan_check "$@" ;;
+  lint) cmd_lint "$@" || exit 1 ;;
+  tools) cmd_tools ;;
   asset) cmd_asset "$@" || exit $? ;;
   report) cmd_report "$@" ;;
   handoff) cmd_handoff "$@" ;;
@@ -1954,5 +2240,5 @@ case "$CMD" in
   sync) cmd_sync ;;
   cleanup) cmd_cleanup "$@" ;;
   claude-run) cmd_claude_run "$@" ;;
-  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

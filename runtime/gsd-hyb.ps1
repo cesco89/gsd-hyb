@@ -7,6 +7,8 @@ Run from the project root:
   gsd-hyb.ps1 lint-artifacts --phase <N>     check the profile of a phase's plans and reports
   gsd-hyb.ps1 precheck --phase <N> [--timeout S]  run the plans' verify commands and profile checks
   gsd-hyb.ps1 plan-check --phase <N>             check a phase's plans before /execute (no tokens)
+  gsd-hyb.ps1 lint [--phase <N>] [file...]       the project's linter and type checker on these files
+  gsd-hyb.ps1 tools                              the project's code tools: configured and detected
   gsd-hyb.ps1 asset --from <img> --to <path> [--size WxH] [--fit cover|contain]   place a generated image
   gsd-hyb.ps1 report [--phase <N>]           cost, quota, verification per phase, and advice
   gsd-hyb.ps1 handoff                        write .gsd/HANDOFF.md for the next chat
@@ -247,7 +249,9 @@ function Invoke-LintArtifacts {
     if (-not (Test-Path $ConfPath)) { Fail "no config" }
     if (-not (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$phase") -PathType Container)) { Fail "phase directory not found: .gsd/phases/$phase" }
     Add-UsageSnapshot $phase "wave" | Out-Null
-    $r = Get-LintReport (Read-Conf $ConfPath) $phase
+    $conf = Read-Conf $ConfPath
+    foreach ($l in @(Invoke-CodeFormat $conf $phase)) { Write-Host $l }
+    $r = Get-LintReport $conf $phase
     foreach ($l in $r.lines) { Write-Host $l }
     if ($r.problems -gt 0) { exit 1 }
 }
@@ -289,6 +293,9 @@ function Test-Conf($conf) {
         if (@("low", "medium", "high", "xhigh", "max") -notcontains $x) { $err += "$r.effort must be low|medium|high|xhigh|max (got '$x')" }
     }
     $x = Get-C $conf "plan_check.retries"; if ($x -ne "" -and @("0", "1") -cnotcontains $x) { $err += "plan_check.retries must be 0 or 1 (got '$x')" }
+    foreach ($m in @("lint", "typecheck", "test", "format")) {
+        $x = Get-C $conf "code.$m"; if (@("on", "yes", "true") -ccontains $x) { $err += "code.$m must be auto, off or a command (got '$x')" }
+    }
     foreach ($k in @("claude.permission.readonly", "claude.permission.code")) {
         if (@("acceptEdits", "auto", "bypassPermissions") -notcontains (Get-C $conf $k)) { $err += "$k must be acceptEdits|auto|bypassPermissions" }
     }
@@ -1787,7 +1794,63 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
         else { $st.p++; [void]$body.Append("### ${chk}: PASS ($cnt file(s))$nl$nl") }
     }
 
-    # --- project checks
+    # --- the project's own test suite, linter and type checker (code and data plans)
+    if (Test-CodePhase $conf $phase) {
+        Initialize-Code
+        $bfile = Join-Path $Root ".gsd/phases/$phase/BASELINE.md"; $base = Get-CodeBase $phase
+        if ($base -ne "") { $chg = @(Get-CodeChanged $base) } else { $chg = @(Get-PhasePlanFiles $phase) }
+        $filesf = New-TempFile (Join-Lines $chg)
+        [void]$body.Append("## Code tools$nl$nl")
+        if ($base -ne "") { [void]$body.Append("Base: commit $base (BASELINE.md, written by plan-check before the phase ran); $($chg.Count) file(s) changed${nl}since then. A lint or type problem fails only when it is new in one of those files.$nl$nl") }
+        else { [void]$body.Append("Base: none (no BASELINE.md from plan-check). The $($chg.Count) file(s) in the plans' <files> count as changed,${nl}and every lint or type problem in them fails.$nl$nl") }
+        foreach ($kind in @("test", "lint", "typecheck")) {
+            $rc = Resolve-Code $conf $kind
+            if ($rc.state -ceq "off") { [void]$body.Append("### ${kind}: OFF (code.$kind=off)$nl$nl"); continue }
+            if ($rc.state -ceq "none") { $st.s++; [void]$body.Append("### ${kind}: SKIP (code.$kind=auto: nothing detected; set code.$kind=<command>)$nl$nl"); continue }
+            if ($rc.state -ceq "nopy") { $st.s++; [void]$body.Append("### ${kind}: SKIP (code.$kind=auto needs Python 3 to detect the tool)$nl$nl"); continue }
+            if ($kind -cne "test" -and $script:CodePy -eq "") { $st.s++; [void]$body.Append("### ${kind}: SKIP (comparing its output with the base needs Python 3)$nl$nl"); continue }
+            $res = Invoke-CodeCmd $rc.cmd $to
+            if ($kind -ceq "test" -or @(0, 124, 127) -contains $res.code) { & $emit $kind $rc.cmd $res.code $res.out; continue }
+            $outf = New-TempFile $res.out
+            $bf = "-"; if ($base -ne "") { $bf = $bfile }
+            $cmp = @(Invoke-CodeTool @("compare", $Root, $outf, $filesf, $bf, $kind))
+            Remove-Item -Force -LiteralPath $outf -ErrorAction SilentlyContinue
+            $tot = 0; $nnew = 0
+            if ($cmp.Count -gt 0 -and $cmp[0] -match '^#compare (\d+) (\d+) (\d+) (\d+)') { $tot = [int]$Matches[1]; $nnew = [int]$Matches[3] }
+            if ($nnew -gt 0) {
+                $st.f++; $script:fails += "  - FAIL $kind ($nnew new problem(s))"
+                [void]$body.Append("### ${kind}: FAIL ($nnew new problem(s) in the changed files, exit $($res.code))$nl$nl~~~~$nl$($rc.cmd)$nl~~~~$nl$nl")
+                foreach ($x in @($cmp | Select-Object -Skip 1 -First 20)) { [void]$body.Append("- $x$nl") }
+                if ($nnew -gt 20) { [void]$body.Append("- (+$($nnew - 20) more)$nl") }
+                [void]$body.Append($nl)
+            } elseif ($tot -gt 0) {
+                [void]$body.Append("### ${kind}: INFO (exit $($res.code), but no new problem in the changed files: $tot problem(s) in other files or${nl}already at the base)$nl$nl~~~~$nl$($rc.cmd)$nl~~~~$nl$nl")
+            } else {
+                $bexit = Get-FrontValue $bfile "${kind}_exit"
+                if ($base -ne "" -and $bexit -ne "" -and $bexit -cne "0") {
+                    [void]$body.Append("### ${kind}: INFO (exit $($res.code), as at the base (exit $bexit); no problem names a project file)$nl$nl~~~~$nl$($rc.cmd)$nl~~~~$nl$nl")
+                    [void]$body.Append("Output (last 5 lines):$nl$nl~~~~$nl$((Get-OutTail $res.out 5) -join $nl)$nl~~~~$nl$nl")
+                } else { & $emit $kind $rc.cmd $res.code $res.out }
+            }
+        }
+        # new rule suppressions since the base (noqa, eslint-disable, @ts-ignore, ...)
+        if ($base -ne "" -and $script:CodePy -ne "") {
+            $df = New-TempFile ""
+            Get-GitLines $Root @("diff", "-U0", "--no-color", "--no-ext-diff", "--output=$df", $base) | Out-Null
+            $unf = New-TempFile (Join-Lines @(Get-GitLines $Root @("ls-files", "--others", "--exclude-standard")))
+            $sup = @(Invoke-CodeTool @("suppressions", $Root, $df, $unf))
+            Remove-Item -Force -LiteralPath $df, $unf -ErrorAction SilentlyContinue
+            if ($sup.Count -eq 0) { [void]$body.Append("### suppressions: none new$nl$nl") }
+            else {
+                [void]$body.Append("### suppressions: INFO ($($sup.Count) new: each needs a reason in the summary of its plan)$nl$nl")
+                foreach ($x in @($sup | Select-Object -First 20)) { [void]$body.Append("- $x$nl") }
+                if ($sup.Count -gt 20) { [void]$body.Append("- (+$($sup.Count - 20) more)$nl") }
+                [void]$body.Append($nl)
+            }
+        }
+        Remove-Item -Force -LiteralPath $filesf -ErrorAction SilentlyContinue
+    }
+
     # --- project checks, then the phase's acceptance checks (written by the acceptance role)
     foreach ($rdir in @(".gsd/checks", ".gsd/phases/$phase/checks")) {
     $cd = Join-Path $Root $rdir
@@ -1909,6 +1972,7 @@ function Invoke-PlanCheckRun($conf, [string]$phase) {
     if ($warns.Count -gt 0) { foreach ($x in $warns) { $s += "- $x$nl" } } else { $s += "None.$nl" }
     Write-Text $md $s
     $lines = @("plan-check: $np plan(s), $nt task(s), $($errs.Count) error(s), $($warns.Count) warning(s) -> .gsd/phases/$phase/PLAN-CHECK.md")
+    $lines += @(Write-CodeBaseline $conf $phase)
     foreach ($x in $errs) { $lines += "  - ERROR $x" }
     foreach ($x in $warns) { $lines += "  - warning: $x" }
     $retry = $false
@@ -1958,6 +2022,254 @@ function Invoke-PlanCheck {
     $r = Invoke-PlanCheckRun (Read-Conf $ConfPath) $phase
     foreach ($l in $r.lines) { Write-Host $l }
     if (-not $r.ok) { exit 1 }
+}
+
+# ---- code tools (code and data profiles): the project's own linter, type checker, tests and
+# formatter (keys code.lint, code.typecheck, code.test, code.format). gsd-hyb never installs them.
+# tools/codetools.py does the text work (detection, problem keys, comparison), so both scripts
+# give the same bytes; the scripts run the commands and git.
+$CodeKinds = @("lint", "typecheck", "test", "format")
+$script:CodePy = $null; $script:CodeDet = @()
+# true when the config has a code.* key (a gsd-hyb 1.1 config has none: tools off)
+function Test-CodeKeys($conf) { foreach ($k in $CodeKinds) { if ($conf.Contains("code.$k")) { return $true } } return $false }
+# runs a Python tool of tools/ from the project root; returns its output lines (stdout and stderr)
+function Invoke-PyTool([string]$py, [string]$tool, [string[]]$toolArgs) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $py
+    $psi.Arguments = ((@((Join-Path $RuntimeDir "tools/$tool")) + $toolArgs) | ForEach-Object { ConvertTo-WinArg $_ }) -join " "
+    $psi.WorkingDirectory = $Root; $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $Utf8; $psi.StandardErrorEncoding = $Utf8
+    $psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8"
+    $p = [Diagnostics.Process]::Start($psi)
+    $so = $p.StandardOutput.ReadToEndAsync(); $se = $p.StandardError.ReadToEndAsync()
+    $p.WaitForExit()
+    return @((($so.Result + $se.Result) -replace "`r", "") -split "`n" | Where-Object { $_ -ne "" })
+}
+function Invoke-CodeTool([string[]]$toolArgs) { return @(Invoke-PyTool $script:CodePy "codetools.py" $toolArgs) }
+# find Python and detect the project's tools once per run
+function Initialize-Code {
+    if ($null -eq $script:CodePy -or $script:CodePy -eq "") { $script:CodePy = Get-CheckPython }
+    if ($script:CodePy -ne "" -and $script:CodeDet.Count -eq 0) { $script:CodeDet = @(Invoke-CodeTool @("detect", $Root, $script:CodePy)) }
+}
+# @{ state = off | none | nopy | auto | set; cmd; src }
+function Resolve-Code($conf, [string]$kind) {
+    $v = Get-C $conf "code.$kind"
+    if ($v -eq "" -or $v -ceq "off") { return @{ state = "off"; cmd = ""; src = "" } }
+    if ($v -cne "auto") { return @{ state = "set"; cmd = $v; src = "config" } }
+    if ($script:CodePy -eq "") { return @{ state = "nopy"; cmd = ""; src = "" } }
+    foreach ($l in $script:CodeDet) {
+        $f = $l -split "`t"
+        if ($f[0] -cne $kind) { continue }
+        if ($f.Count -lt 2 -or $f[1] -eq "") { return @{ state = "none"; cmd = ""; src = "" } }
+        $src = ""; if ($f.Count -gt 2) { $src = $f[2] }
+        return @{ state = "auto"; cmd = $f[1]; src = $src }
+    }
+    return @{ state = "none"; cmd = ""; src = "" }
+}
+# true when code tools apply (code.* keys, and a code or data plan in the phase)
+function Test-CodePhase($conf, [string]$phase) {
+    if (-not (Test-CodeKeys $conf)) { return $false }
+    $d = Get-ProfDefault $conf
+    foreach ($f in (Get-PhaseFiles $phase '-PLAN\.md$')) {
+        $p = Get-FrontValue (Join-Path $Root ".gsd/phases/$phase/$f") "profile"; if ($p -eq "") { $p = $d }
+        if ($p -ceq "code" -or $p -ceq "data") { return $true }
+    }
+    return $false
+}
+# the base commit of BASELINE.md when git knows it, else ""
+function Get-CodeBase([string]$phase) {
+    $c = Get-FrontValue (Join-Path $Root ".gsd/phases/$phase/BASELINE.md") "commit"
+    if ($c -eq "") { return "" }
+    if (@(Get-GitLines $Root @("rev-parse", "-q", "--verify", "$c^{commit}")).Count -eq 0) { return "" }
+    return $c
+}
+# strings in byte order, without duplicates and empty ones (as LC_ALL=C sort -u)
+function Get-SortedUnique($items) {
+    [string[]]$a = @($items | Where-Object { $_ -ne "" })
+    [Array]::Sort($a, [StringComparer]::Ordinal)
+    $out = @(); $prev = $null
+    foreach ($x in $a) { if ($null -eq $prev -or $x -cne $prev) { $out += $x }; $prev = $x }
+    return $out
+}
+function Join-Lines($a) { $a = @($a); if ($a.Count -eq 0) { return "" } return (($a -join "`n") + "`n") }
+function New-TempFile([string]$text) {
+    $p = Join-Path ([IO.Path]::GetTempPath()) ("gsd-hyb-code-" + [guid]::NewGuid().ToString("N") + ".txt")
+    Write-Text $p $text
+    return $p
+}
+# project files changed since the base (since HEAD when ""), plus untracked ones; .gsd/ and .agents/ excluded
+function Get-CodeChanged([string]$base) {
+    $b = $base; if ($b -eq "") { $b = "HEAD" }
+    $all = @(Get-GitLines $Root @("diff", "--name-only", $b)) + @(Get-GitLines $Root @("ls-files", "--others", "--exclude-standard"))
+    $keep = @($all | ForEach-Object { $_.TrimEnd("`r") } | Where-Object { $_ -cnotmatch '^\.(gsd|agents|agent|gemini|gsd-hyb)/' -and (Test-Path -LiteralPath (Join-Path $Root $_) -PathType Leaf) })
+    return @(Get-SortedUnique $keep)
+}
+# existing files named in the <files> of the phase's plans
+function Get-PhasePlanFiles([string]$phase) {
+    $all = @()
+    foreach ($f in (Get-PhaseFiles $phase '-PLAN\.md$')) {
+        foreach ($task in (Get-PlanTasks (Join-Path $Root ".gsd/phases/$phase/$f"))) {
+            foreach ($x in $task.files) {
+                if ($x.StartsWith("/") -or $x -match '^[A-Za-z]:' -or $x.Contains("*")) { continue }
+                if (Test-Path -LiteralPath (Join-Path $Root $x) -PathType Leaf) { $all += $x }
+            }
+        }
+    }
+    return @(Get-SortedUnique $all)
+}
+# run a code tool from the project root in bash; @{ code; out }
+function Invoke-CodeCmd([string]$cmd, [int]$to) {
+    $bash = Get-CheckBash
+    if (-not $bash) { return @{ code = 127; out = "bash not found: the code tools run in bash (Git Bash on Windows)" } }
+    return (Invoke-Check $bash ("exec 2>&1`n" + $cmd) $to "")
+}
+
+# write .gsd/phases/<N>/BASELINE.md once, while the phase's code is untouched (plan-check runs
+# before /execute); returns the report line
+function Write-CodeBaseline($conf, [string]$phase) {
+    if (-not (Test-CodePhase $conf $phase)) { return @() }
+    $f = Join-Path $Root ".gsd/phases/$phase/BASELINE.md"
+    if (Test-Path -LiteralPath $f) { return @() }
+    $h = @(Get-GitLines $Root @("rev-parse", "--short", "HEAD")); if ($h.Count -eq 0) { return @() }
+    $base = $h[0]
+    Initialize-Code
+    $nl = "`n"; $fm = ""; $secs = ""; $sum = @()
+    foreach ($kind in @("lint", "typecheck")) {
+        $r = Resolve-Code $conf $kind
+        $s = $r.state
+        if (@("off", "none", "nopy") -cnotcontains $s -and $script:CodePy -eq "") { $s = "nopy" }
+        if (@("off", "none", "nopy") -ccontains $s) { $fm += "${kind}: $s$nl"; $sum += "$kind $s"; continue }
+        $res = Invoke-CodeCmd $r.cmd 300
+        $outf = New-TempFile $res.out
+        $keys = @(Invoke-CodeTool @("problems", $Root, $outf))
+        Remove-Item -Force -LiteralPath $outf -ErrorAction SilentlyContinue
+        $fm += "${kind}: $($r.cmd)$nl${kind}_exit: $($res.code)$nl"
+        $secs += "## $kind ($($keys.Count) problem(s), exit $($res.code))$nl$nl~~~~$nl" + ($keys -join $nl) + "$nl~~~~$nl$nl"
+        $sum += "$kind $($keys.Count) problem(s)"
+    }
+    $text = "---${nl}phase: $phase${nl}generated_by: gsd-hyb plan-check${nl}commit: $base$nl$fm---$nl$nl" +
+        "# Phase $phase baseline$nl${nl}The code before the phase's plans ran, written once by plan-check (a gap-closure re-plan keeps${nl}" +
+        "it). precheck counts a lint or type problem as new only when it is not listed here; the lists hold${nl}" +
+        "file and message without positions.$nl"
+    if ($secs -ne "") { $text += $nl + ($secs -replace '\n+$', '') + $nl }
+    Write-Text $f $text
+    return @("baseline: commit $base; $($sum -join ', ') -> .gsd/phases/$phase/BASELINE.md")
+}
+
+# the end-of-wave formatter, on the phase's changed files that have no uncommitted changes;
+# commits style(phase-N) when it changed something; returns the report line
+function Invoke-CodeFormat($conf, [string]$phase) {
+    if (-not (Test-CodePhase $conf $phase)) { return @() }
+    Initialize-Code
+    $r = Resolve-Code $conf "format"
+    if ($r.state -ceq "off" -or $r.state -ceq "none") { return @() }
+    if ($r.state -ceq "nopy") { return @("format: skipped (code.format=auto needs Python 3)") }
+    if ($script:CodePy -eq "") { return @("format: skipped (needs Python 3)") }
+    $base = Get-CodeBase $phase
+    if ($base -ne "") { $cand = @(Get-CodeChanged $base) } else { $cand = @(Get-PhasePlanFiles $phase) }
+    $clean = @($cand | Where-Object { @(Get-GitLines $Root @("status", "--porcelain", "--", $_)).Count -eq 0 })
+    $ff = New-TempFile (Join-Lines $clean)
+    $arr = @(Invoke-CodeTool @("format-files", $r.cmd, $ff))
+    Remove-Item -Force -LiteralPath $ff -ErrorAction SilentlyContinue
+    if ($arr.Count -eq 0) { return @("format: nothing to format") }
+    $q = ""; foreach ($x in $arr) { $q += " " + (Get-QuotedSh $x) }
+    $res = Invoke-CodeCmd ($r.cmd + $q) 300
+    if ($res.code -ne 0) {
+        Get-GitLines $Root (@("checkout", "-q", "--") + $arr) | Out-Null
+        $t = Get-OutTail $res.out 1; $t1 = ""; if ($t.Count -gt 0) { $t1 = $t[0] }
+        return @("format: failed (exit $($res.code)), files restored: $t1")
+    }
+    $changed = @(Get-GitLines $Root (@("status", "--porcelain", "--") + $arr)).Count
+    if ($changed -eq 0) { return @("format: no change ($($arr.Count) file(s))") }
+    $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try {
+        & git -C $Root add -- @arr 2>$null | Out-Null; $rc = $LASTEXITCODE
+        if ($rc -eq 0) { & git -C $Root commit -q -m "style(phase-$phase): format changed files" -- @arr 2>$null | Out-Null; $rc = $LASTEXITCODE }
+    } finally { $ErrorActionPreference = $prev }
+    if ($rc -ne 0) { return @("WARNING: format changed $changed file(s) but could not commit them (commit them yourself)") }
+    $h = @(Get-GitLines $Root @("rev-parse", "--short", "HEAD"))
+    return @("format: $changed file(s) reformatted, committed style(phase-$phase) ($($h[0]))")
+}
+
+# lint [--phase N] [file...]: the project's linter and type checker on the given files (default:
+# the files changed since the phase's base, or since HEAD); with --phase, only problems new since
+# the phase start. Run by the executor before each task commit.
+function Invoke-Lint {
+    $u = "usage: lint [--phase <N>] [file...]"
+    $o = Get-Opts $Rest
+    $extra = @($o.Keys | Where-Object { $_ -ne "_" -and $_ -ne "phase" })
+    if ($extra.Count -gt 0) { Fail $u }
+    $phase = ""
+    if ($o.ContainsKey("phase")) {
+        if ($o["phase"] -is [bool]) { Fail $u }
+        $phase = [string]$o["phase"]; if ($phase -notmatch '^[0-9]+(\.[0-9]+)?$') { Fail $u }
+    }
+    if (-not (Test-Path $ConfPath)) { Fail "no config" }
+    $conf = Read-Conf $ConfPath
+    if (-not (Test-CodeKeys $conf)) { Write-Host "lint: off (no code.* keys in the config: set code.lint=auto to use the project's linter)"; return }
+    Initialize-Code
+    $base = ""; $bfile = "-"
+    if ($phase -ne "") { $base = Get-CodeBase $phase; if ($base -ne "") { $bfile = Join-Path $Root ".gsd/phases/$phase/BASELINE.md" } }
+    $given = @($o["_"])
+    if ($given.Count -gt 0) {
+        $fl = @(Get-SortedUnique @($given | ForEach-Object { $x = ([string]$_).Replace("`r", "").Replace("\", "/"); if ($x.StartsWith("./")) { $x = $x.Substring(2) }; $x }))
+    } else { $fl = @(Get-CodeChanged $base) }
+    $filesf = New-TempFile (Join-Lines $fl)
+    $lab = "problem(s)"; if ($base -ne "") { $lab = "new problem(s) since the phase start" }
+    $any = $false; $bad = $false
+    foreach ($kind in @("lint", "typecheck")) {
+        $r = Resolve-Code $conf $kind
+        if ($r.state -ceq "off" -or $r.state -ceq "none") { continue }
+        if ($r.state -ceq "nopy") { Write-Host "${kind}: skipped (code.$kind=auto needs Python 3 to detect the tool)"; continue }
+        if ($script:CodePy -eq "") { Write-Host "${kind}: skipped (needs Python 3)"; continue }
+        $any = $true
+        $res = Invoke-CodeCmd $r.cmd 300
+        if ($res.code -eq 0) { Write-Host "${kind}: ok ($($r.cmd))"; continue }
+        if ($res.code -eq 124) { Write-Host "${kind}: TIMEOUT after 300s ($($r.cmd))"; $bad = $true; continue }
+        if ($res.code -eq 127) {
+            Write-Host "${kind}: NOT A COMMAND (exit 127): $($r.cmd)"
+            foreach ($x in (Get-OutTail $res.out 3)) { Write-Host "  $x" }
+            $bad = $true; continue
+        }
+        $outf = New-TempFile $res.out
+        $cmp = @(Invoke-CodeTool @("compare", $Root, $outf, $filesf, $bfile, $kind))
+        Remove-Item -Force -LiteralPath $outf -ErrorAction SilentlyContinue
+        $tot = 0; $nnew = 0
+        if ($cmp.Count -gt 0 -and $cmp[0] -match '^#compare (\d+) (\d+) (\d+) (\d+)') { $tot = [int]$Matches[1]; $nnew = [int]$Matches[3] }
+        if ($nnew -gt 0) {
+            $bad = $true; Write-Host "${kind}: $nnew $lab in $($fl.Count) file(s) ($($r.cmd))"
+            foreach ($x in @($cmp | Select-Object -Skip 1 -First 30)) { Write-Host "  $x" }
+            if ($nnew -gt 30) { Write-Host "  (+$($nnew - 30) more)" }
+        } elseif ($tot -gt 0) { Write-Host "${kind}: ok in $($fl.Count) file(s) ($tot problem(s) in other files or from before the phase)" }
+        else {
+            $bad = $true; Write-Host "${kind}: FAIL (exit $($res.code)), no problem names a project file; last lines:"
+            foreach ($x in (Get-OutTail $res.out 5)) { Write-Host "  $x" }
+        }
+    }
+    Remove-Item -Force -LiteralPath $filesf -ErrorAction SilentlyContinue
+    if (-not $any) { Write-Host "lint: off (code.lint and code.typecheck are off or found nothing to run)" }
+    if ($bad) { exit 1 }
+}
+
+# tools: the code tools gsd-hyb will run, as configured and as detected
+function Invoke-Tools {
+    if (-not (Test-Path $ConfPath)) { Fail "no config" }
+    $conf = Read-Conf $ConfPath
+    if (-not (Test-CodeKeys $conf)) {
+        Write-Host "code tools: off (the config has no code.* keys, as in gsd-hyb 1.1 and older)"
+        Write-Host "turn them on: set code.lint=auto code.typecheck=auto code.test=auto code.format=auto"
+        return
+    }
+    Initialize-Code
+    foreach ($kind in $CodeKinds) {
+        $r = Resolve-Code $conf $kind
+        if ($r.state -ceq "off") { Write-Host "code.${kind}: off" }
+        elseif ($r.state -ceq "none") { Write-Host "code.${kind}: auto -> nothing detected" }
+        elseif ($r.state -ceq "nopy") { Write-Host "code.${kind}: auto -> unknown (detection needs Python 3)" }
+        elseif ($r.state -ceq "auto") { Write-Host "code.${kind}: auto -> $($r.cmd) (from $($r.src))" }
+        else { Write-Host "code.${kind}: $($r.cmd)" }
+    }
 }
 
 # ---- report
@@ -2178,6 +2490,8 @@ switch ($Command) {
     "lint-artifacts" { Invoke-LintArtifacts }
     "precheck" { Invoke-Precheck }
     "plan-check" { Invoke-PlanCheck }
+    "lint" { Invoke-Lint }
+    "tools" { Invoke-Tools }
     "asset" { Invoke-Asset }
     "report" { Invoke-Report }
     "handoff" { Invoke-Handoff }
@@ -2192,5 +2506,5 @@ switch ($Command) {
     "sync" { Invoke-Sync }
     "cleanup" { Invoke-Cleanup }
     "claude-run" { Invoke-ClaudeRun }
-    default { Get-Content $PSCommandPath -TotalCount 26 | Select-Object -Skip 1; exit 2 }
+    default { Get-Content $PSCommandPath -TotalCount 28 | Select-Object -Skip 1; exit 2 }
 }

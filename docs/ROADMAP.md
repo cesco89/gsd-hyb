@@ -263,27 +263,67 @@ Goal: consistent, short and readable code across phases, with the evidence gathe
 profiles; other profiles are unchanged. gsd-hyb never installs or chooses tools: it uses the
 project's own. One commit per step, each with a new parity scenario.
 
-**A. Clean-code rules, linter and tests** (small; ~0 tokens at runtime)
-- [ ] Profile rules (planner, executor, reviewer): only what the task needs, no speculative
-      functions or abstractions, plain names, a short comment only where the purpose is not
-      obvious. Reconciled with B/C: reuse what exists; extract a helper only at the second real use.
-- [ ] Keys `code.lint` and `code.test` (`auto` | `<command>` | `off`). `detect` proposes them from
-      the project's config (`package.json` scripts, eslint/biome, tsconfig, ruff/pytest in
-      `pyproject.toml`, `go.mod`, `Cargo.toml`); the wizard asks once. While `auto`, the end of a
-      wave detects again (new projects get their tools as declared dependencies, step B).
-- [ ] Executor: lint the files it touched before each task commit. New rule suppressions
-      (`noqa`, `eslint-disable`, `@ts-ignore`, ...) need a reason in the summary; the script counts
-      the new ones and reports them.
-- [ ] `precheck`: full test suite once plus the linter, with exit code and output tail in
-      PRECHECK.md. Baseline at phase start: only **new** lint problems in files changed by the
-      phase are FAIL (existing projects are not blocked by old debt); warnings are information.
-- [ ] Optional formatter (`code.format`): run by the script at the end of a wave, commit
-      `style(phase-N)`.
+**A. Clean-code rules, linter and tests** (small; ~0 tokens at runtime) — implemented 2026-12-14
+- [x] Profile rules (`code` and `data`: planner, executor, verifier, reviewer): only what the task
+      needs, no speculative functions or abstractions, plain names, a short comment only where the
+      purpose is not obvious. Reconciled with B/C: reuse what exists; extract a helper only at the
+      second real use.
+- [x] Keys `code.lint`, `code.typecheck`, `code.test`, `code.format` (`auto` | `off` |
+      `<command>`). `code.typecheck` was added to the plan so that a failing linter cannot hide
+      type errors (each has its own baseline). `auto` is resolved each time a command is needed
+      (decided 2026-12-14, instead of re-detecting at the end of a wave), so tools added during a
+      phase are used in that phase. A config without the keys (gsd-hyb 1.0/1.1) means `off`.
+      Detection and comparison live in `runtime/tools/codetools.py` (one implementation for both
+      scripts; Python 3, standard library); `tools` shows what runs; setup step 3c asks once.
+      Ecosystems detected (decided 2026-12-14: the skill must not depend on the language):
+      npm/pnpm/yarn/bun, Python, Go, Rust, Maven/Gradle, .NET, PHP, Ruby, CMake, Dart/Flutter,
+      SwiftPM, Elixir; any other language sets its commands (step B). Spotless (Maven/Gradle) is
+      not used as a formatter: it cannot take a list of files.
+- [x] Subcommand `lint [--phase N] [file...]`: the executor runs it before each task commit; the
+      script filters, so the model reads a short output. New rule suppressions (`noqa`,
+      `eslint-disable`, `@ts-ignore`, ...) are listed in PRECHECK.md and need a reason in the
+      summary.
+- [x] Baseline written once by `plan-check` (code still untouched): base commit and the linter
+      and type checker problems (file + message, no positions) in `.gsd/phases/N/BASELINE.md`; a
+      gap-closure re-plan keeps it. The test suite is not run at baseline (it would slow `/plan`):
+      a failing suite is judged by the verifier.
+- [x] `precheck` "Code tools" section: full test suite once, linter and type checker. Only **new**
+      problems (a problem that moved to another line is not new) in files changed since the base
+      commit are FAIL; old debt is information. A new problem is a gap for the verifier (decided
+      2026-12-14). Without a baseline, every problem in the plans' files counts.
+- [x] Formatter (`code.format`): `auto` = active only when the project has its own formatter
+      config (prettier, biome, `[tool.ruff.format]`, `[tool.black]`, `rustfmt.toml`; `gofmt` for Go
+      needs none), so no style is guessed. Run at the end of a wave (`lint-artifacts`) on the
+      phase's changed files without uncommitted changes; commit `style(phase-N)`; files restored
+      if it fails.
+- [x] Parity scenario 7 (fake linter, tests and formatter, detection in 11 ecosystems): 34 steps;
+      full parity 158/158.
 
-**B. Dependencies decided in research and planning** (medium; ~0 tokens)
-- [ ] Researcher: a Dependencies section in RESEARCH.md (library, version, why, alternative
-      rejected).
-- [ ] Planner: `<deps>` per plan, the new packages that plan may add; `plan-check` validates it.
+**B. Dependencies decided in research and planning** (medium; ~0 tokens). Goal: research and
+planning find the right libraries up front, so the executor is never blocked (principle 3).
+- [ ] Researcher: for each need, in this order: dependencies already in the manifests, the
+      standard library, then new libraries. A Dependencies section in RESEARCH.md, per library:
+      exact version compatible with the project's runtime (read from the repo), why, alternative
+      rejected, licence, and the **minimal usage checked against that version's docs** (imports,
+      main calls), the most common cause of executor blocks.
+- [ ] **No obsolete or abandoned libraries**: the researcher checks on the registry and the
+      repository that the library is maintained (a release in the last ~12–18 months, issues
+      answered), not deprecated or archived, has no known unpatched vulnerability, and the
+      version is current (not an old major). A library that fails one of these is rejected or,
+      when there is no alternative, flagged with the reason. New projects: the toolchain (test
+      framework, linter, formatter) is chosen the same way, preferring the ecosystem's standard.
+- [ ] Planner: `<deps>` per plan, the new packages that plan may add. All installs go in one
+      first task of wave 1 (configs of the new tools included), before the parallel plans, with a
+      `<verify>` that imports each library; tasks carry the minimal usage from RESEARCH.md.
+- [ ] **Any language** (decided 2026-12-14: the skill must not depend on the language): when
+      `gsd-hyb tools` detects nothing for a kind, the researcher names the commands with the
+      toolchain (test, lint, typecheck, format), and the setup task registers them with
+      `gsd-hyb set code.<kind>=<command>`; from then on they work as detected ones.
+- [ ] Script guard manifests: beyond npm, pip/pyproject, Go and Cargo, the ecosystems that
+      `codetools.py` detects (Maven, Gradle, .NET, composer, Ruby, CMake, Dart, SwiftPM, Elixir)
+      as far as their manifests list dependencies in a readable form.
+- [ ] `plan-check`: a `<deps>` package missing from RESEARCH.md's Dependencies is an error; two
+      plans of the same wave touching a manifest or lockfile is an error.
 - [ ] Executor: a package outside `<deps>` overrides GSD's Rule 3 (auto-fix "missing dependency")
       with Rule 4: stop and return a checkpoint with the package, the reason, at least one
       alternative (always including "no library: N lines of code") and the impact. The user decides.
@@ -326,9 +366,10 @@ the harness.
 | v1.2 economy | 2 | does economy + 7b match balanced (savings)? |
 | v1.2 quality | 1 | are refactor and the `pro` verifier worth their cost? (repeat only if borderline) |
 
-- Metrics, all by scripts: hidden tests, planted defects caught, gap closures, escalations;
-  duplicates, new lint problems, undeclared dependencies, long functions; Claude list USD, Gemini
-  quota (5 h and week), number of calls.
+- Metrics, all by scripts: hidden tests, planted defects caught, gap closures, escalations,
+  dependency checkpoints (a measure of research quality); duplicates, new lint problems,
+  undeclared dependencies, long functions; Claude list USD, Gemini quota (5 h and week), number
+  of calls.
 - Decision rules written **before** the runs (as in 2a), e.g. "economy + 7b replaces balanced if
   it loses at most 1 hidden test, has no more duplicates and costs at least 30% less".
 - Estimate: 14 IDE cycles, ~11–16 USD Claude list price, ~6–10% of the weekly Gemini quota.

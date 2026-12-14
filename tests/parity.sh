@@ -536,6 +536,86 @@ step "set artist off" set artist=off
 step "apply (artist removed)" apply
 step "plan-check (artist off)" plan-check --phase 1
 
+# ---------------------------------------------------------------- scenario 7: code tools
+echo; echo "scenario 7: code tools (lint, typecheck, test, format)"
+P_PS="$WORK/ps7/proj"; P_SH="$WORK/sh7/proj"
+make_project "$P_PS"; make_project "$P_SH"
+gitc() { git -c user.name=parity -c user.email=parity@example.invalid "$@"; }
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd/phases/1" "$d/src" "$d/tools"
+  printf '# Roadmap\n\n## Phases\n\n### Phase 1: Core\n**Profile:** code\n' > "$d/.gsd/ROADMAP.md"
+  printf -- '---\nphase: 1\nplan: 1\nwave: 1\nprofile: code\n---\n<task type="auto"><name>Core</name><files>src/a.py\nsrc/c.py</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/1-PLAN.md"
+  # detection reads these files only: pytest, ruff and ruff format are never run here
+  printf '[tool.ruff]\nline-length = 100\n\n[tool.ruff.format]\n\n[tool.pytest.ini_options]\n' > "$d/pyproject.toml"
+  printf 'def a():\n    return 1\n\nimport os\n' > "$d/src/a.py"
+  printf 'def b():\n    return 2\n' > "$d/src/b.py"
+  printf 'X = 1\n' > "$d/src/old.py"
+  # fake tools: the linter prints tools/lint.out (failing when it is not empty), the formatter
+  # drops trailing spaces
+  printf 'cat tools/lint.out\n[ ! -s tools/lint.out ]\n' > "$d/tools/fakelint.sh"
+  printf 'echo "3 passed"\n' > "$d/tools/faketest.sh"
+  printf 'for f in "$@"; do awk '"'"'{ sub(/[ ]+$/, ""); print }'"'"' "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done\n' > "$d/tools/fakefmt.sh"
+  printf 'src/a.py:4:1: F401 `os` imported but unused\nsrc/old.py:1:101: E501 Line too long (124 > 100)\nsrc/b.py:2:5: E111 old problem\nFound 3 errors.\n' > "$d/tools/lint.out"
+  (cd "$d" && git add -A && gitc commit -qm "chore: project")
+done
+
+step "init-config C (code tools auto)" init-config --preset C
+step "set code profile" set project.profiles=code project.profile=code
+step "tools (detected from pyproject.toml)" tools
+# a gsd-hyb 1.1 config has no code.* keys: no code tools anywhere
+for d in "$P_PS" "$P_SH"; do sed -i '/^code\./d' "$d/.agents/gsd-hyb/config"; done
+step "tools (1.1 config)" tools
+step "lint (1.1 config)" lint
+step "plan-check (1.1 config: no baseline)" plan-check --phase 1
+step "precheck (1.1 config: no code tools)" precheck --phase 1 --timeout 20
+step "set code.lint=on (refused)" set code.lint=on
+step "set the fake tools" set "code.lint=bash tools/fakelint.sh" "code.test=bash tools/faketest.sh" code.typecheck=off "code.format=bash tools/fakefmt.sh"
+step "tools (set by hand)" tools
+step "lint bad phase" lint --phase x
+step "precheck without a baseline" precheck --phase 1 --timeout 20
+for d in "$P_PS" "$P_SH"; do rm -f "$d/.gsd/phases/1/PLAN-CHECK.md"; done
+step "plan-check writes the baseline" plan-check --phase 1
+# the executor's work: moves an old problem, adds two new ones (one in an untracked file) and two
+# rule suppressions
+for d in "$P_PS" "$P_SH"; do
+  printf 'def a():\n    return 1\n\n\nimport os  # noqa: E402\n\ndef a2():\n    x = 1  \n    return 2\n' > "$d/src/a.py"
+  (cd "$d" && git add src/a.py && gitc commit -qm "feat(phase-1): core")
+  printf 'import y  # type: ignore\nif y == None:\n    pass\n' > "$d/src/c.py"
+  printf 'src/a.py:5:1: F401 `os` imported but unused\nsrc/a.py:8:5: F841 Local variable `x` is assigned to but never used\nsrc/c.py:2:6: E711 Comparison to `None` should be `cond is None`\nsrc/old.py:1:101: E501 Line too long (124 > 100)\nsrc/b.py:2:5: E111 old problem\nFound 5 errors.\n' > "$d/tools/lint.out"
+done
+step "lint --phase 1 src/a.py (new problems only)" lint --phase 1 src/a.py
+step "lint src/b.py (no phase: every problem)" lint src/b.py
+step "lint --phase 1 (changed files)" lint --phase 1
+step "precheck with the baseline" precheck --phase 1 --timeout 20
+for d in "$P_PS" "$P_SH"; do (cd "$d" && git add src/c.py && gitc commit -qm "feat(phase-1): c"); done
+step "lint-artifacts (formatter commits)" lint-artifacts --phase 1
+step "lint-artifacts (nothing left to format)" lint-artifacts --phase 1
+step "plan-check keeps the baseline" plan-check --phase 1
+step "set code.format=off" set code.format=off
+step "lint-artifacts (format off)" lint-artifacts --phase 1
+# detection in other ecosystems (config files only; nothing runs)
+step "set the code tools back to auto" set code.lint=auto code.typecheck=auto code.test=auto code.format=auto
+for d in "$P_PS" "$P_SH"; do rm -f "$d/pyproject.toml"; done
+eco_step() {  # eco_step <label> <files to create...>: create them, show the detected tools, remove them
+  local label="$1" d f; shift
+  for d in "$P_PS" "$P_SH"; do for f in "$@"; do mkdir -p "$(dirname "$d/$f")"; printf '%s\n' "${ECO_TEXT:-}" > "$d/$f"; done; done
+  step "tools ($label)" tools
+  for d in "$P_PS" "$P_SH"; do for f in "$@"; do rm -rf "${d:?}/${f%%/*}"; done; done
+}
+ECO_TEXT="<plugin>maven-checkstyle-plugin</plugin>" eco_step "Maven" pom.xml mvnw
+ECO_TEXT='plugins { id("io.gitlab.arturbosch.detekt") }' eco_step "Gradle" build.gradle.kts gradlew
+eco_step ".NET" App.sln .editorconfig
+ECO_TEXT='{"scripts":{"test":"phpunit"}}' eco_step "PHP" composer.json phpstan.neon .php-cs-fixer.dist.php
+eco_step "Ruby" Gemfile .rspec .rubocop.yml
+eco_step "CMake" CMakeLists.txt .clang-format .clang-tidy
+ECO_TEXT='dependencies:
+  flutter:
+    sdk: flutter' eco_step "Flutter" pubspec.yaml
+eco_step "SwiftPM" Package.swift .swiftlint.yml .swiftformat
+eco_step "Elixir" mix.exs .credo.exs .formatter.exs
+eco_step "Go" go.mod
+eco_step "nothing detected" notes.txt
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]
