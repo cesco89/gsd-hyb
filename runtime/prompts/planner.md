@@ -8,7 +8,8 @@ research_path: .gsd/phases/{{PHASE}}/RESEARCH.md   (only if that file exists)
 ```
 
 Write the plans from `.gsd/templates/PLAN.md` into `.gsd/phases/{{PHASE}}/`, with `wave`,
-`depends_on` and `profile` in the frontmatter (one profile per plan; see the profiles below).
+`depends_on` and `profile` in the frontmatter (one profile per plan; see the profiles below), and
+`deps` in the one plan that installs new packages.
 Name the files `<n>-PLAN.md` (1-PLAN.md, 2-PLAN.md, ...). Each plan's profile comes from the
 phase's `**Profile:**` line in `.gsd/ROADMAP.md`. A task's `<verify>` is only a bash command (or
 one `manual:` / `rubric:` line); the expected result goes in `<done>`, never after the command.

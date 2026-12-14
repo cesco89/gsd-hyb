@@ -24,6 +24,26 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
     changed files that have no uncommitted changes and commits `style(phase-N)`. `auto` runs it
     only when the project has its own formatter config (`gofmt` for Go needs none).
   - New subcommand `tools` (and `/gsd-hyb tools`): configured and detected tools; setup step 3c.
+- **Dependencies decided in research and planning** (code and data plans, `deps.check=on|off`,
+  on in the presets; a config without the key runs no checks). Text work in
+  `runtime/tools/deptools.py` (Python 3, standard library; git read-only).
+  - Researcher: existing dependencies, then the standard library, then a new package; every new
+    package in the Dependencies table of RESEARCH.md (ecosystem, exact version, purpose, dev,
+    rejected alternative) with a "Minimal use" note; no deprecated, archived or abandoned
+    package; a "Toolchain" section when the project has no tools yet. For one well-known package
+    the planner writes the table itself.
+  - Planner: one wave-1 plan declares the new packages (`deps:` in the frontmatter); its first
+    task installs them and registers the toolchain commands (`set code.test=...`).
+  - Executor: a package outside `deps:` is a Rule 4 checkpoint (package, reason, alternatives
+    including "no library"), not a Rule 3 auto-fix; an approved one is added to `deps:`.
+  - `plan-check` errors: `deps:` in more than one plan or outside wave 1, a package missing from
+    the Dependencies table. Warnings: a package already installed, a manifest or lockfile changed
+    without `deps:`.
+  - Manifest guard: `lint --phase N`, `lint-artifacts` and a new "Dependencies" section of
+    PRECHECK.md report packages added to a manifest since the phase's base commit that no plan
+    declares (a FAIL in precheck). Reads npm, Python (requirements, pyproject, Pipfile), Go, Rust,
+    PHP, Ruby, Dart, Elixir, .NET, Maven, Gradle, SwiftPM, vcpkg and Conan manifests.
+  - `BASELINE.md` is now written with `deps.check=on` even when the code tools are off.
 - Clean-code rules in the `code` and `data` profiles: only what the task needs, plain code, reuse
   before extracting, no rule suppression without a reason; the reviewer looks for dead code and
   needless abstractions.

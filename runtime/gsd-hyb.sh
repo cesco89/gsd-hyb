@@ -7,7 +7,7 @@
 #   gsd-hyb.sh lint-artifacts --phase <N>         check the profile of a phase's plans and reports
 #   gsd-hyb.sh precheck --phase <N> [--timeout S]  run the plans' verify commands and profile checks
 #   gsd-hyb.sh plan-check --phase <N>             check a phase's plans before /execute (no tokens)
-#   gsd-hyb.sh lint [--phase <N>] [file...]       the project's linter and type checker on these files
+#   gsd-hyb.sh lint [--phase <N>] [file...]       linter, type checker and dependency guard on these files
 #   gsd-hyb.sh tools                              the project's code tools: configured and detected
 #   gsd-hyb.sh asset --from <img> --to <path> [--size WxH] [--fit cover|contain]   place a generated image
 #   gsd-hyb.sh report [--phase <N>]               cost, quota, verification per phase, and advice
@@ -203,6 +203,7 @@ check_conf() {  # check_conf <file> -> prints errors
     x="$(get_c "$r.effort" "$f")"; in_list "$x" "low medium high xhigh max" || echo "$r.effort must be low|medium|high|xhigh|max (got '$x')"
   done
   x="$(get_c plan_check.retries "$f")"; [ -z "$x" ] || in_list "$x" "0 1" || echo "plan_check.retries must be 0 or 1 (got '$x')"
+  x="$(get_c deps.check "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "deps.check must be on|off (got '$x')"
   for m in lint typecheck test format; do
     x="$(get_c "code.$m" "$f")"; in_list "$x" "on yes true" && echo "code.$m must be auto, off or a command (got '$x')"
   done
@@ -1081,7 +1082,10 @@ cmd_lint_artifacts() {
   [ -d "$ROOT/.gsd/phases/$phase" ] || fail "phase directory not found: .gsd/phases/$phase"
   usage_snapshot "$phase" wave > /dev/null
   code_format "$phase"
-  lint_phase "$phase" || exit 1
+  local rc=0
+  deps_guard "$phase" || rc=1
+  lint_phase "$phase" || rc=1
+  [ $rc -eq 0 ] || exit 1
 }
 
 # ------------------------------------------------------------------ metrics and checks
@@ -1413,6 +1417,7 @@ EOF
   done
   # --- the project's own test suite, linter and type checker (code and data plans)
   precheck_code "$phase"
+  precheck_deps "$phase"
   # --- project checks, then the phase's acceptance checks (written by the acceptance role)
   run_scripts() {  # run_scripts <dir relative to the root>: run its .sh, .py and .ps1 scripts; sets n
     local rdir="$1"
@@ -1540,6 +1545,16 @@ $(phase_files "$phase" '-PLAN\.md$')
 EOF2
   rm -f "$tmp"
   [ $np -gt 0 ] || add_e "no plans to check (every *-PLAN.md without a SUMMARY)"
+  # new packages: deps: in one wave-1 plan, each in the Dependencies table of RESEARCH.md
+  if deps_phase_on "$phase"; then
+    if deps_py; then
+      while IFS= read -r rec; do
+        case "$rec" in E"	"*) add_e "${rec#E	}" ;; W"	"*) add_w "${rec#W	}" ;; esac
+      done <<EOF3
+$(deptools plan-check "$ROOT" "$phase")
+EOF3
+    else add_w "deps: not checked (needs Python 3)"; fi
+  fi
   status=passed; [ $ne -gt 0 ] && status=issues_found
   # attempt = failed checks in a row; plan_check.retries says how many planner fixes are allowed
   attempt=1
@@ -1592,10 +1607,9 @@ code_resolve() {
   printf '%s\n' "$CODE_DET" | awk -F '\t' -v k="$1" '$1 == k { f = 1; if ($2 == "") printf "none\t\t"; else printf "auto\t%s\t%s", $2, $3 }
     END { if (!f) printf "none\t\t" }'
 }
-# code_phase_on <phase>: true when code tools apply (code.* keys, and a code or data plan in the phase)
-code_phase_on() {
+# code_profile_phase <phase>: true when a plan of the phase has the code or data profile
+code_profile_phase() {
   local f p d
-  code_keys || return 1
   d="$(prof_default)"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -1606,6 +1620,8 @@ $(phase_files "$1" '-PLAN\.md$')
 EOF
   return 1
 }
+# code_phase_on <phase>: true when code tools apply (code.* keys, and a code or data plan in the phase)
+code_phase_on() { code_keys && code_profile_phase "$1"; }
 # code_base <phase>: the base commit of BASELINE.md when git knows it, else empty
 code_base() {
   local c; c="$(front_value "$ROOT/.gsd/phases/$1/BASELINE.md" commit)"
@@ -1640,7 +1656,7 @@ $1"; }
 # (plan-check runs before /execute); prints one line
 code_baseline() {
   local phase="$1" f="$ROOT/.gsd/phases/$1/BASELINE.md" base kind res state cmd rc out keys n fm="" secs="" sum=""
-  code_phase_on "$phase" || return 0
+  code_phase_on "$phase" || deps_phase_on "$phase" || return 0
   [ -f "$f" ] && return 0
   base="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)"; [ -n "$base" ] || return 0
   code_init
@@ -1774,7 +1790,7 @@ code_format() {
 # the files changed since the phase's base, or since HEAD); with --phase, only problems new since
 # the phase start. Run by the executor before each task commit.
 cmd_lint() {
-  local u="usage: lint [--phase <N>] [file...]" phase="" files="" f base="" bfile="-" filesf out cmpf kind res state cmd rc tot inb nnew old any=0 bad=0 nfl lab
+  local u="usage: lint [--phase <N>] [file...]" phase="" files="" bad=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --phase) { [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; } || fail "$u"; phase="$2"; shift 2 ;;
@@ -1785,7 +1801,15 @@ cmd_lint() {
   done
   [ -z "$phase" ] || printf '%s' "$phase" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || fail "$u"
   [ -f "$CONF" ] || fail "no config"
-  if ! code_keys; then echo "lint: off (no code.* keys in the config: set code.lint=auto to use the project's linter)"; return 0; fi
+  if code_keys; then lint_code "$phase" "$files" || bad=1
+  else echo "lint: off (no code.* keys in the config: set code.lint=auto to use the project's linter)"; fi
+  if [ -n "$phase" ] && deps_on; then deps_guard "$phase" || bad=1; fi
+  [ "$bad" = 0 ]
+}
+
+# lint_code <phase or empty> <files, one per line>: the linter and type checker part of lint
+lint_code() {
+  local phase="$1" files="$2" base="" bfile="-" filesf out cmpf kind res state cmd rc tot inb nnew old any=0 bad=0 nfl lab
   code_init
   if [ -n "$phase" ]; then base="$(code_base "$phase")"; [ -n "$base" ] && bfile="$ROOT/.gsd/phases/$phase/BASELINE.md"; fi
   filesf="$(mktemp)"; out="$(mktemp)"; cmpf="$(mktemp)"
@@ -1841,6 +1865,46 @@ cmd_tools() {
       set) echo "code.$kind: $cmd" ;;
     esac
   done
+}
+
+# ---- dependencies (code and data profiles): new packages are chosen in research (the
+# Dependencies table of RESEARCH.md) and declared by one wave-1 plan (deps: in its frontmatter).
+# deps.check=on checks that contract; tools/deptools.py reads the manifests (git is read-only).
+deps_on() { [ "$(get_c deps.check)" = on ]; }
+# deps_phase_on <phase>: deps.check=on, and a code or data plan in the phase
+deps_phase_on() { deps_on && code_profile_phase "$1"; }
+deps_py() { [ -n "$CODE_PY" ] || CODE_PY="$(check_python)"; [ -n "$CODE_PY" ]; }
+deptools() { "$CODE_PY" "$RUNTIME_DIR/tools/deptools.py" "$@" | tr -d '\r'; }
+
+# deps_guard <phase>: packages added to the manifests since the phase's base (since HEAD without
+# BASELINE.md) that no plan declares; prints the report lines and returns 1 when there are any
+deps_guard() {
+  local base res
+  deps_phase_on "$1" || return 0
+  deps_py || { echo "deps: not checked (needs Python 3)"; return 0; }
+  base="$(code_base "$1")"; [ -n "$base" ] || base=-
+  res="$(deptools guard "$ROOT" "$1" "$base")"
+  printf '%s\n' "$res" | tail -n +2
+  [ "$(printf '%s\n' "$res" | head -n 1)" = "#guard 0" ]
+}
+
+# precheck_deps <phase>: the "Dependencies" section of PRECHECK.md (runs inside precheck_run and
+# uses its body, counters and add_fail)
+precheck_deps() {
+  local sec st base
+  deps_phase_on "$1" || return 0
+  if ! deps_py; then ns=$((ns + 1)); printf '## Dependencies\n\n### undeclared: SKIP (needs Python 3)\n\n' >> "$body"; return 0; fi
+  sec="$(mktemp)"
+  base="$(code_base "$1")"; [ -n "$base" ] || base=-
+  deptools section "$ROOT" "$1" "$base" > "$sec"
+  st="$(head -n 1 "$sec")"
+  tail -n +2 "$sec" >> "$body"
+  case "$st" in
+    "#deps fail "*) nf=$((nf + 1)); add_fail "FAIL deps (${st#\#deps fail } undeclared package(s))" ;;
+    "#deps pass") np=$((np + 1)) ;;
+    *) ns=$((ns + 1)) ;;
+  esac
+  rm -f "$sec"
 }
 
 # asset --from <image> --to <path> [--size WxH] [--fit cover|contain] [--format F]: copy a generated

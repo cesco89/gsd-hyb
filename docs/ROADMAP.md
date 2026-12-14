@@ -7,7 +7,7 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a meas
 
 Where we are (2026-12-14): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
 its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Open:
-phase 7b (code hygiene, added 2026-12-14), then an IDE run of acceptance and reviewer (level
+phase 7b (code hygiene, added 2026-12-14; step A and B-a done), then an IDE run of acceptance and reviewer (level
 `quality`) that also covers 7b, the hygiene bench (7b) together with bench 2b (`t4`, Gemini runs
 from the IDE), phase 7 and phase 8.
 
@@ -300,36 +300,53 @@ project's own. One commit per step, each with a new parity scenario.
       full parity 158/158.
 
 **B. Dependencies decided in research and planning** (medium; ~0 tokens). Goal: research and
-planning find the right libraries up front, so the executor is never blocked (principle 3).
-- [ ] Researcher: for each need, in this order: dependencies already in the manifests, the
-      standard library, then new libraries. A Dependencies section in RESEARCH.md, per library:
-      exact version compatible with the project's runtime (read from the repo), why, alternative
-      rejected, licence, and the **minimal usage checked against that version's docs** (imports,
-      main calls), the most common cause of executor blocks.
-- [ ] **No obsolete or abandoned libraries**: the researcher checks on the registry and the
-      repository that the library is maintained (a release in the last ~12–18 months, issues
-      answered), not deprecated or archived, has no known unpatched vulnerability, and the
-      version is current (not an old major). A library that fails one of these is rejected or,
-      when there is no alternative, flagged with the reason. New projects: the toolchain (test
-      framework, linter, formatter) is chosen the same way, preferring the ecosystem's standard.
-- [ ] Planner: `<deps>` per plan, the new packages that plan may add. All installs go in one
-      first task of wave 1 (configs of the new tools included), before the parallel plans, with a
-      `<verify>` that imports each library; tasks carry the minimal usage from RESEARCH.md.
-- [ ] **Any language** (decided 2026-12-14: the skill must not depend on the language): when
-      `gsd-hyb tools` detects nothing for a kind, the researcher names the commands with the
-      toolchain (test, lint, typecheck, format), and the setup task registers them with
+planning find the right libraries up front, so the executor is never blocked (principle 3). Two
+commits: B-a (rules and local checks, implemented 2026-12-14) and B-b (registry check).
+Decided 2026-12-14: research is needed for every new package, except that for **one well-known
+package** (GSD discovery level 1) the planner may write the Dependencies table itself; key
+`deps.check=on|off`, on in the presets, a config without it runs no checks.
+- [x] Researcher (`code` and `data` profiles): existing dependencies, then the standard library,
+      then new packages. The `## Dependencies Identified` table of RESEARCH.md gets the columns
+      `Ecosystem | Package | Version | Purpose | Dev | Rejected alternative` (exact version; "no
+      library: about N lines" is a valid alternative), plus a "Minimal use" note per package
+      (imports and calls for that version), the most common cause of executor blocks.
+- [x] **No obsolete or abandoned libraries** (role rule): not deprecated, archived or abandoned,
+      not an old major without a reason, checked on the registry and the repository; prefer the
+      ecosystem's recommended package. The objective check is B-b.
+- [x] Planner: **`deps: [a, b]` in the frontmatter of one wave-1 plan** (changed from `<deps>` per
+      plan: one place, installed before the parallel plans). Its first task installs the packages
+      and the configs of new tools, with a `<verify>` that imports each package; other tasks follow
+      the "Minimal use" notes.
+- [x] **Any language**: when the project has no tools yet, the researcher adds a "Toolchain"
+      section (ecosystem standard, commands) and the setup task registers the commands with
       `gsd-hyb set code.<kind>=<command>`; from then on they work as detected ones.
-- [ ] Script guard manifests: beyond npm, pip/pyproject, Go and Cargo, the ecosystems that
-      `codetools.py` detects (Maven, Gradle, .NET, composer, Ruby, CMake, Dart, SwiftPM, Elixir)
-      as far as their manifests list dependencies in a readable form.
-- [ ] `plan-check`: a `<deps>` package missing from RESEARCH.md's Dependencies is an error; two
-      plans of the same wave touching a manifest or lockfile is an error.
-- [ ] Executor: a package outside `<deps>` overrides GSD's Rule 3 (auto-fix "missing dependency")
-      with Rule 4: stop and return a checkpoint with the package, the reason, at least one
-      alternative (always including "no library: N lines of code") and the impact. The user decides.
-- [ ] Script guard: at the end of a wave `lint-artifacts` diffs the manifests (`package.json`,
-      `requirements.txt`, `pyproject.toml`; then `go.mod`, `Cargo.toml`) against the phase start;
-      an undeclared package is a FAIL in PRECHECK.
+- [x] `plan-check` (zero tokens, `runtime/tools/deptools.py`): errors for `deps:` in more than one
+      plan or outside wave 1, and for a `deps:` package missing from the Dependencies table;
+      warnings for a package already installed and for a plan that changes a manifest or lockfile
+      without `deps:` (a warning, not an error: editing `scripts` in `package.json` is legitimate).
+- [x] Executor: a package outside `deps:` overrides GSD's Rule 3 (auto-fix "missing dependency")
+      with Rule 4: a checkpoint with the package, the reason, at least one alternative (always
+      "no library: about N lines") and the cost. An approved package is added to the plan's
+      `deps:`, so the guard accepts it.
+- [x] Manifest guard (script): packages added since the phase's base commit (BASELINE.md, now
+      written also when only `deps.check` is on) and in no plan's `deps:`. Reported by
+      `lint --phase N` (the executor sees it before committing), at the end of each wave
+      (`lint-artifacts`), and in a "Dependencies" section of PRECHECK.md (FAIL, a gap for the
+      verifier; a declared package never installed is INFO). Manifests: npm, requirements,
+      pyproject (PEP 621, Poetry, uv, PDM, dependency groups), Pipfile, go.mod (direct only),
+      Cargo, composer, Gemfile, pubspec, mix, .NET projects and central packages, Maven, Gradle
+      (scripts and version catalogs), SwiftPM, vcpkg, Conan.
+- [x] Parity scenario 8 (13 steps); scenario 7 now strips `deps.*` too for its 1.1 config; full
+      parity 171/171.
+- [ ] **B-b** `deps-check`: each row of the Dependencies table against its public registry (npm,
+      PyPI, crates.io, Go proxy, Packagist, RubyGems, NuGet, Maven Central, pub.dev, Hex) and
+      OSV.dev. Errors: package not found (a name the model invented), deprecated, archived or
+      yanked, a known vulnerability in that version. Warnings: last release older than 18 months,
+      an old major, registry unreachable (never blocking). Only names and versions are sent.
+      Run by `plan-check`, and by `claude-run` right after a Claude researcher (one researcher
+      retry on errors). Registry answers in tests from `GSD_HYB_REGISTRY_FILE`.
+- [ ] B-b: WebSearch/WebFetch for the Claude researcher, after one cheap Haiku call shows they
+      work under `claude -p` with the read-only permission mode.
 
 **C. Reuse index and duplicates** (medium; likely saves tokens)
 - [ ] `index` command, a Python tool in `runtime/tools/` (as `asset.py`, so one implementation for

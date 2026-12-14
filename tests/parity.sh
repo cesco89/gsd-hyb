@@ -562,8 +562,8 @@ done
 step "init-config C (code tools auto)" init-config --preset C
 step "set code profile" set project.profiles=code project.profile=code
 step "tools (detected from pyproject.toml)" tools
-# a gsd-hyb 1.1 config has no code.* keys: no code tools anywhere
-for d in "$P_PS" "$P_SH"; do sed -i '/^code\./d' "$d/.agents/gsd-hyb/config"; done
+# a gsd-hyb 1.1 config has no code.* and deps.* keys: no code tools or dependency checks anywhere
+for d in "$P_PS" "$P_SH"; do sed -i '/^code\./d; /^deps\./d' "$d/.agents/gsd-hyb/config"; done
 step "tools (1.1 config)" tools
 step "lint (1.1 config)" lint
 step "plan-check (1.1 config: no baseline)" plan-check --phase 1
@@ -615,6 +615,53 @@ eco_step "SwiftPM" Package.swift .swiftlint.yml .swiftformat
 eco_step "Elixir" mix.exs .credo.exs .formatter.exs
 eco_step "Go" go.mod
 eco_step "nothing detected" notes.txt
+
+# ---------------------------------------------------------------- scenario 8: dependencies
+echo; echo "scenario 8: dependencies (deps:, RESEARCH.md table, manifest guard)"
+P_PS="$WORK/ps8/proj"; P_SH="$WORK/sh8/proj"
+make_project "$P_PS"; make_project "$P_SH"
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd/phases/1" "$d/src"
+  printf '# Roadmap\n\n## Phases\n\n### Phase 1: Api\n**Profile:** code\n' > "$d/.gsd/ROADMAP.md"
+  printf '{\n  "name": "app",\n  "dependencies": {\n    "express": "4.19.2"\n  }\n}\n' > "$d/package.json"
+  printf 'console.log(1)\n' > "$d/src/a.js"
+  # plan 1 declares the new packages; plan 2 also does, in wave 2; plan 3 changes a manifest without deps:
+  printf -- '---\nphase: 1\nplan: 1\nwave: 1\nprofile: code\ndeps: [zod@3.23.8, "lodash", dayjs]\n---\n<task type="auto"><name>Install</name><files>package.json</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/1-PLAN.md"
+  printf -- '---\nphase: 1\nplan: 2\nwave: 2\nprofile: code\ndeps:\n  - left-pad\n  - express\n---\n<task type="auto"><name>Use</name><files>src/a.js</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/2-PLAN.md"
+  printf -- '---\nphase: 1\nplan: 3\nwave: 1\nprofile: code\n---\n<task type="auto"><name>Py</name><files>requirements.txt</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/3-PLAN.md"
+  printf '# Research\n\n## Dependencies Identified\n\n| Ecosystem | Package | Version | Purpose | Dev | Rejected alternative |\n|---|---|---|---|---|---|\n| npm | `zod` | 3.23.8 | validation | no | no library: about 80 lines |\n| npm | dayjs | 1.11.13 | dates | no | moment (in maintenance) |\n\n## Risks\n\n| Package | Risk |\n|---|---|\n| lodash | size |\n' > "$d/.gsd/phases/1/RESEARCH.md"
+  (cd "$d" && git add -A && gitc commit -qm "chore: project")
+done
+step "init-config C (deps.check=on)" init-config --preset C
+step "set code profile, code tools off" set project.profiles=code project.profile=code code.lint=off code.typecheck=off code.test=off code.format=off
+step "set deps.check=maybe (refused)" set deps.check=maybe
+step "plan-check (deps: errors)" plan-check --phase 1
+# the planner fixes the plans: deps: only in plan 1, lodash researched, no manifest in plan 3
+for d in "$P_PS" "$P_SH"; do
+  printf -- '---\nphase: 1\nplan: 2\nwave: 2\nprofile: code\n---\n<task type="auto"><name>Use</name><files>src/a.js</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/2-PLAN.md"
+  printf -- '---\nphase: 1\nplan: 3\nwave: 1\nprofile: code\n---\n<task type="auto"><name>Py</name><files>src/b.js</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/3-PLAN.md"
+  sed -i 's/^| npm | dayjs |/| npm | lodash | 4.17.21 | utilities | no | no library |\n| npm | dayjs |/' "$d/.gsd/phases/1/RESEARCH.md"
+done
+step "plan-check (passes, writes the baseline)" plan-check --phase 1
+# the executor installs the declared packages, plus chalk and a Python package nobody declared
+for d in "$P_PS" "$P_SH"; do
+  printf '{\n  "name": "app",\n  "dependencies": {\n    "express": "4.19.2",\n    "zod": "3.23.8",\n    "lodash": "4.17.21",\n    "chalk": "5.3.0"\n  }\n}\n' > "$d/package.json"
+  (cd "$d" && git add package.json && gitc commit -qm "feat(phase-1): install")
+  printf 'rich==13.7.1\n' > "$d/requirements.txt"
+done
+step "lint --phase 1 (undeclared packages)" lint --phase 1
+step "lint without a phase (no dependency guard)" lint
+step "lint-artifacts (undeclared packages)" lint-artifacts --phase 1
+step "precheck (Dependencies FAIL)" precheck --phase 1 --timeout 20
+# the user approves chalk (added to the plan's deps:); rich is dropped
+for d in "$P_PS" "$P_SH"; do
+  sed -i 's/^deps: \[zod@3.23.8, "lodash", dayjs\]$/deps: [zod@3.23.8, "lodash", dayjs, chalk]/' "$d/.gsd/phases/1/1-PLAN.md"
+  rm -f "$d/requirements.txt"
+done
+step "lint --phase 1 (all declared)" lint --phase 1
+step "precheck (Dependencies PASS, dayjs not installed)" precheck --phase 1 --timeout 20
+step "set deps.check=off" set deps.check=off
+step "lint --phase 1 (deps off)" lint --phase 1
 
 echo
 echo "passed: $PASS  failed: $FAIL"

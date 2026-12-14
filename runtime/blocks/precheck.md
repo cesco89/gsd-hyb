@@ -15,5 +15,7 @@
 > - Code tools (code and data plans): the test PASS covers the full suite; a lint or type FAIL
 >   lists only problems that are new in this phase, and each one is a gap. Check that every new
 >   rule suppression listed has its reason in the plan's summary.
+> - Dependencies (code and data plans): a package added to a manifest but in no plan's `deps:`
+>   is a gap.
 >
 > PRECHECK never decides a must-have: you do, against the codebase and the files themselves.

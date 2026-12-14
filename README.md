@@ -64,7 +64,7 @@ result and roll back on failure.
 | Windows PowerShell 5.1+ **or** bash 3.2+ | The scripts | Windows uses `gsd-hyb.ps1`; macOS/Linux use `gsd-hyb.sh` |
 | `python3`, `python` or `node` | bash only: reads Claude's JSON output | PowerShell needs nothing extra |
 | `agy` CLI (optional) | Reads your Antigravity quota during setup | Without it the skill asks for your Google plan |
-| Python 3 (optional) | Code tools: detects the project's linter, tests and formatter and compares linter output (`tools/codetools.py`, standard library) | Projects with `code` or `data` plans. Without it, code tools are skipped with a note |
+| Python 3 (optional) | Code tools: detects the project's linter, tests and formatter and compares linter output (`tools/codetools.py`); dependency checks read the manifests (`tools/deptools.py`). Standard library only | Projects with `code` or `data` plans. Without it, code tools and dependency checks are skipped with a note |
 | Python with Pillow (optional) | `asset`: places generated images at their size and format | Only for projects with generated images (`pip install pillow`). The `assets` check needs Python only |
 
 Tested with GSD **1.6.0** on Windows 10 (PowerShell 5.1 and Git Bash). The two scripts produce
@@ -691,6 +691,28 @@ commands yourself, or let the first phase do it (research picks the toolchain, t
   uncommitted changes, then commits `style(phase-N)`. With `auto` it runs only when the project
   has its own formatter config, so no style is guessed. If it fails, the files are restored.
 
+### Dependencies
+
+New packages are decided before the code is written, so the executor never has to pick one in the
+middle of a task. With `deps.check=on` (the default in the presets; `off` turns every check below
+off) gsd-hyb checks that contract without a model, for plans with the `code` or `data` profile:
+
+| Step | Who | What |
+|------|-----|------|
+| Research | researcher | Existing dependencies first, then the standard library, then a new package. Every new package goes in the `## Dependencies Identified` table of `RESEARCH.md` (`Ecosystem \| Package \| Version \| Purpose \| Dev \| Rejected alternative`), with a "Minimal use" note; no deprecated, archived or abandoned package. A new project without a test runner, linter or formatter gets a "Toolchain" section. For one well-known package the planner may write the table itself |
+| Planning | planner | One wave-1 plan lists the new packages in its frontmatter, `deps: [zod, dayjs]`. Its first task installs them, writes the configs of new tools and runs `set code.test=<command>` (and the other `code.*` keys) for the toolchain |
+| `plan-check` | script | Errors: `deps:` in more than one plan or outside wave 1; a package of `deps:` not in the Dependencies table. Warnings: a package already installed; a plan that changes a manifest or lockfile without `deps:` |
+| Execution | executor | Installs only what `deps:` lists. Any other package is an architectural decision (GSD Rule 4, not Rule 3): it stops at a checkpoint with the package, the reason and the alternatives, always including "no library". A package you approve is added to the plan's `deps:` |
+| `lint --phase N`, end of each wave, `precheck` | script | Compares the project's manifests with the phase's base commit (BASELINE.md): a package added to a manifest but in no plan's `deps:` is reported; in PRECHECK.md it is a FAIL and a gap for the verifier. A package in `deps:` that was never installed is listed as information |
+
+Manifests read (anywhere in the repository): `package.json`, `requirements*.txt`, `pyproject.toml`,
+`Pipfile`, `go.mod` (direct requirements only), `Cargo.toml`, `composer.json`, `Gemfile`,
+`pubspec.yaml`, `mix.exs`, `*.csproj` / `*.fsproj` / `*.vbproj`, `Directory.Packages.props`,
+`pom.xml`, `build.gradle(.kts)`, `libs.versions.toml`, `Package.swift`, `vcpkg.json`,
+`conanfile.txt`. Names compare without case and `-` / `_` / `.` differences; a Maven or Gradle
+package may be written as `group:artifact` or as the artifact alone. A config written by gsd-hyb
+1.1 or older has no `deps.check` key and runs no dependency checks.
+
 **Report.** `report` reads `.gsd/phases/`, `.gsd-hyb/claude-runs.log` and `.gsd-hyb/usage.log`:
 
 ```
@@ -757,7 +779,7 @@ earlier phases. `handoff` writes it on demand.
 | GSD workflows and agents (patched) | See [How it works](#how-it-works) | Yes |
 | `.gsd-hyb/` | Backups, sync backups, `claude-runs.log`, `usage.log` | No (ignored) |
 | `.gsd/phases/N/PRECHECK.md` | Precheck results | Yes, with the phase (`cleanup` and `claude-run` commit it) |
-| `.gsd/phases/N/BASELINE.md` | Linter problems before the phase (code tools) | Yes, with the phase |
+| `.gsd/phases/N/BASELINE.md` | The phase's base commit and the linter problems before it (code tools, dependency guard) | Yes, with the phase |
 | `.gsd/HANDOFF.md` | Handoff for the next chat | No (ignored; regenerated) |
 | `.gsd/checks/` | Your project checks and `banned.txt` | Yes |
 | `.agents/agents/gsd-hyb-artist.md` | Image agent, only with `artist=on` (generated) | Yes |
@@ -793,12 +815,12 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `status` | Routing table |
 | `restore [--all \| --id <backup>]` | Undo an apply |
 | `sync` | Bring `.gsd/` artifacts back from subagent worktrees |
-| `lint-artifacts --phase N` | Check that the phase's plans and reports carry a valid `profile:` (run at the end of each wave and after each `claude-run`) |
+| `lint-artifacts --phase N` | Check that the phase's plans and reports carry a valid `profile:` (run at the end of each wave and after each `claude-run`); at the end of a wave also the formatter and the dependency guard |
 | `precheck --phase N [--timeout S]` | Run the phase's verify commands, profile checks and `.gsd/checks/` scripts; write `PRECHECK.md` |
-| `lint [--phase N] [file...]` | The project's linter and type checker on the files (default: the files changed since the phase's base, or since HEAD); with `--phase`, only problems new since the phase started; exit 1 on problems |
+| `lint [--phase N] [file...]` | The project's linter and type checker on the files (default: the files changed since the phase's base, or since HEAD); with `--phase`, only problems new since the phase started, and packages added to a manifest without a plan's `deps:`; exit 1 on problems |
 | `tools` | The code tools: configured value and what `auto` detects |
 | `asset --from F --to P [--size WxH] [--fit cover\|contain] [--format png\|jpg\|webp]` | Place a generated image in the project at its size and format (Python with Pillow) |
-| `plan-check --phase N` | Check the phase's plans before `/execute` (frontmatter, `<verify>` is valid bash, `<done>`, same-wave file conflicts, roadmap profile); write `PLAN-CHECK.md`; exit 1 on errors. The last line says whether the planner may fix them once |
+| `plan-check --phase N` | Check the phase's plans before `/execute` (frontmatter, `<verify>` is valid bash, `<done>`, same-wave file conflicts, roadmap profile, `deps:`); write `PLAN-CHECK.md`; exit 1 on errors. The last line says whether the planner may fix them once |
 | `report [--phase N]` | Cost, quota and verification per phase, then advice |
 | `handoff` | Write `.gsd/HANDOFF.md` for the last verified phase |
 | `mark --phase N [--event name]` | Record a Gemini quota snapshot by hand |
@@ -807,7 +829,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 
 Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries` (`0|1`),
 `acceptance` (`on|off`), `reviewer` (`off|all|<profiles>`), `artist` (`on|off`), `artist.model` (`flash|pro|inherit`), `acceptance.model`, `reviewer.model` (and `.effort`),
-`code.lint`, `code.typecheck`, `code.test`, `code.format` (`auto|off|<command>`),
+`code.lint`, `code.typecheck`, `code.test`, `code.format` (`auto|off|<command>`), `deps.check` (`on|off`),
 `project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
 `chat.recommended`, `gemini.alias.{flash,pro,inherit}`, `claude.billing`,
 `claude.max_budget_usd`, `gemini.billing`, `claude.permission.readonly`,
@@ -880,7 +902,7 @@ gsd-hyb/
     ├── blocks/           # templates inserted into GSD files ({{PLACEHOLDERS}} filled from the config)
     ├── prompts/          # prompts for claude -p roles (_common.md + one per role)
     ├── profiles/         # code, writing, research, data, design: per-role rules and evidence
-    ├── tools/            # asset.py (images), codetools.py (code tools): shared by both scripts
+    ├── tools/            # asset.py (images), codetools.py (code tools), deptools.py (dependencies): shared by both scripts
     └── presets/          # A.conf, B.conf, C.conf (default)
 ```
 

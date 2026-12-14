@@ -7,7 +7,7 @@ Run from the project root:
   gsd-hyb.ps1 lint-artifacts --phase <N>     check the profile of a phase's plans and reports
   gsd-hyb.ps1 precheck --phase <N> [--timeout S]  run the plans' verify commands and profile checks
   gsd-hyb.ps1 plan-check --phase <N>             check a phase's plans before /execute (no tokens)
-  gsd-hyb.ps1 lint [--phase <N>] [file...]       the project's linter and type checker on these files
+  gsd-hyb.ps1 lint [--phase <N>] [file...]       linter, type checker and dependency guard on these files
   gsd-hyb.ps1 tools                              the project's code tools: configured and detected
   gsd-hyb.ps1 asset --from <img> --to <path> [--size WxH] [--fit cover|contain]   place a generated image
   gsd-hyb.ps1 report [--phase <N>]           cost, quota, verification per phase, and advice
@@ -251,9 +251,11 @@ function Invoke-LintArtifacts {
     Add-UsageSnapshot $phase "wave" | Out-Null
     $conf = Read-Conf $ConfPath
     foreach ($l in @(Invoke-CodeFormat $conf $phase)) { Write-Host $l }
+    $g = Invoke-DepsGuard $conf $phase
+    foreach ($l in $g.lines) { Write-Host $l }
     $r = Get-LintReport $conf $phase
     foreach ($l in $r.lines) { Write-Host $l }
-    if ($r.problems -gt 0) { exit 1 }
+    if ($r.problems -gt 0 -or -not $g.ok) { exit 1 }
 }
 
 function Test-Conf($conf) {
@@ -293,6 +295,7 @@ function Test-Conf($conf) {
         if (@("low", "medium", "high", "xhigh", "max") -notcontains $x) { $err += "$r.effort must be low|medium|high|xhigh|max (got '$x')" }
     }
     $x = Get-C $conf "plan_check.retries"; if ($x -ne "" -and @("0", "1") -cnotcontains $x) { $err += "plan_check.retries must be 0 or 1 (got '$x')" }
+    $x = Get-C $conf "deps.check"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "deps.check must be on|off (got '$x')" }
     foreach ($m in @("lint", "typecheck", "test", "format")) {
         $x = Get-C $conf "code.$m"; if (@("on", "yes", "true") -ccontains $x) { $err += "code.$m must be auto, off or a command (got '$x')" }
     }
@@ -1850,6 +1853,18 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
         }
         Remove-Item -Force -LiteralPath $filesf -ErrorAction SilentlyContinue
     }
+    # --- new packages: every one added to a manifest must be in a plan's deps:
+    if (Test-DepsPhase $conf $phase) {
+        if (-not (Test-DepsPy)) { $st.s++; [void]$body.Append("## Dependencies$nl$nl### undeclared: SKIP (needs Python 3)$nl$nl") }
+        else {
+            $base = Get-CodeBase $phase; if ($base -eq "") { $base = "-" }
+            $raw = Invoke-PyTool $script:CodePy "deptools.py" @("section", $Root, $phase, $base) -Raw
+            $i = $raw.IndexOf("`n"); $s0 = $raw
+            if ($i -ge 0) { $s0 = $raw.Substring(0, $i); [void]$body.Append($raw.Substring($i + 1)) }
+            if ($s0.StartsWith("#deps fail ")) { $st.f++; $script:fails += "  - FAIL deps ($($s0.Substring(11)) undeclared package(s))" }
+            elseif ($s0 -ceq "#deps pass") { $st.p++ } else { $st.s++ }
+        }
+    }
 
     # --- project checks, then the phase's acceptance checks (written by the acceptance role)
     foreach ($rdir in @(".gsd/checks", ".gsd/phases/$phase/checks")) {
@@ -1956,6 +1971,14 @@ function Invoke-PlanCheckRun($conf, [string]$phase) {
         if ($tasks.Count -gt 3) { $warns += "${f}: $($tasks.Count) tasks (GSD plans have 2-3)" }
     }
     if ($np -eq 0) { $errs += "no plans to check (every *-PLAN.md without a SUMMARY)" }
+    # new packages: deps: in one wave-1 plan, each in the Dependencies table of RESEARCH.md
+    if (Test-DepsPhase $conf $phase) {
+        if (Test-DepsPy) {
+            foreach ($l in @(Invoke-DepTool @("plan-check", $Root, $phase))) {
+                if ($l.StartsWith("E`t")) { $errs += $l.Substring(2) } elseif ($l.StartsWith("W`t")) { $warns += $l.Substring(2) }
+            }
+        } else { $warns += "deps: not checked (needs Python 3)" }
+    }
     $status = if ($errs.Count -gt 0) { "issues_found" } else { "passed" }
     # attempt = failed checks in a row; plan_check.retries says how many planner fixes are allowed
     $md = Join-Path $dir "PLAN-CHECK.md"
@@ -2033,7 +2056,7 @@ $script:CodePy = $null; $script:CodeDet = @()
 # true when the config has a code.* key (a gsd-hyb 1.1 config has none: tools off)
 function Test-CodeKeys($conf) { foreach ($k in $CodeKinds) { if ($conf.Contains("code.$k")) { return $true } } return $false }
 # runs a Python tool of tools/ from the project root; returns its output lines (stdout and stderr)
-function Invoke-PyTool([string]$py, [string]$tool, [string[]]$toolArgs) {
+function Invoke-PyTool([string]$py, [string]$tool, [string[]]$toolArgs, [switch]$Raw) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $py
     $psi.Arguments = ((@((Join-Path $RuntimeDir "tools/$tool")) + $toolArgs) | ForEach-Object { ConvertTo-WinArg $_ }) -join " "
@@ -2044,6 +2067,7 @@ function Invoke-PyTool([string]$py, [string]$tool, [string[]]$toolArgs) {
     $p = [Diagnostics.Process]::Start($psi)
     $so = $p.StandardOutput.ReadToEndAsync(); $se = $p.StandardError.ReadToEndAsync()
     $p.WaitForExit()
+    if ($Raw) { return (($so.Result + $se.Result) -replace "`r", "") }
     return @((($so.Result + $se.Result) -replace "`r", "") -split "`n" | Where-Object { $_ -ne "" })
 }
 function Invoke-CodeTool([string[]]$toolArgs) { return @(Invoke-PyTool $script:CodePy "codetools.py" $toolArgs) }
@@ -2067,9 +2091,8 @@ function Resolve-Code($conf, [string]$kind) {
     }
     return @{ state = "none"; cmd = ""; src = "" }
 }
-# true when code tools apply (code.* keys, and a code or data plan in the phase)
-function Test-CodePhase($conf, [string]$phase) {
-    if (-not (Test-CodeKeys $conf)) { return $false }
+# true when a plan of the phase has the code or data profile
+function Test-CodeProfilePhase($conf, [string]$phase) {
     $d = Get-ProfDefault $conf
     foreach ($f in (Get-PhaseFiles $phase '-PLAN\.md$')) {
         $p = Get-FrontValue (Join-Path $Root ".gsd/phases/$phase/$f") "profile"; if ($p -eq "") { $p = $d }
@@ -2077,6 +2100,8 @@ function Test-CodePhase($conf, [string]$phase) {
     }
     return $false
 }
+# true when code tools apply (code.* keys, and a code or data plan in the phase)
+function Test-CodePhase($conf, [string]$phase) { return ((Test-CodeKeys $conf) -and (Test-CodeProfilePhase $conf $phase)) }
 # the base commit of BASELINE.md when git knows it, else ""
 function Get-CodeBase([string]$phase) {
     $c = Get-FrontValue (Join-Path $Root ".gsd/phases/$phase/BASELINE.md") "commit"
@@ -2128,7 +2153,7 @@ function Invoke-CodeCmd([string]$cmd, [int]$to) {
 # write .gsd/phases/<N>/BASELINE.md once, while the phase's code is untouched (plan-check runs
 # before /execute); returns the report line
 function Write-CodeBaseline($conf, [string]$phase) {
-    if (-not (Test-CodePhase $conf $phase)) { return @() }
+    if (-not ((Test-CodePhase $conf $phase) -or (Test-DepsPhase $conf $phase))) { return @() }
     $f = Join-Path $Root ".gsd/phases/$phase/BASELINE.md"
     if (Test-Path -LiteralPath $f) { return @() }
     $h = @(Get-GitLines $Root @("rev-parse", "--short", "HEAD")); if ($h.Count -eq 0) { return @() }
@@ -2207,11 +2232,23 @@ function Invoke-Lint {
     }
     if (-not (Test-Path $ConfPath)) { Fail "no config" }
     $conf = Read-Conf $ConfPath
-    if (-not (Test-CodeKeys $conf)) { Write-Host "lint: off (no code.* keys in the config: set code.lint=auto to use the project's linter)"; return }
+    $bad = $false
+    if (Test-CodeKeys $conf) { if (-not (Invoke-LintCode $conf $phase @($o["_"]))) { $bad = $true } }
+    else { Write-Host "lint: off (no code.* keys in the config: set code.lint=auto to use the project's linter)" }
+    if ($phase -ne "" -and (Test-DepsOn $conf)) {
+        $g = Invoke-DepsGuard $conf $phase
+        foreach ($l in $g.lines) { Write-Host $l }
+        if (-not $g.ok) { $bad = $true }
+    }
+    if ($bad) { exit 1 }
+}
+
+# the linter and type checker part of lint; returns $true when there is no problem
+function Invoke-LintCode($conf, [string]$phase, $given) {
     Initialize-Code
     $base = ""; $bfile = "-"
     if ($phase -ne "") { $base = Get-CodeBase $phase; if ($base -ne "") { $bfile = Join-Path $Root ".gsd/phases/$phase/BASELINE.md" } }
-    $given = @($o["_"])
+    $given = @($given)
     if ($given.Count -gt 0) {
         $fl = @(Get-SortedUnique @($given | ForEach-Object { $x = ([string]$_).Replace("`r", "").Replace("\", "/"); if ($x.StartsWith("./")) { $x = $x.Substring(2) }; $x }))
     } else { $fl = @(Get-CodeChanged $base) }
@@ -2249,7 +2286,29 @@ function Invoke-Lint {
     }
     Remove-Item -Force -LiteralPath $filesf -ErrorAction SilentlyContinue
     if (-not $any) { Write-Host "lint: off (code.lint and code.typecheck are off or found nothing to run)" }
-    if ($bad) { exit 1 }
+    return (-not $bad)
+}
+
+# ---- dependencies (code and data profiles): new packages are chosen in research (the
+# Dependencies table of RESEARCH.md) and declared by one wave-1 plan (deps: in its frontmatter).
+# deps.check=on checks that contract; tools/deptools.py reads the manifests (git is read-only).
+function Test-DepsOn($conf) { return ((Get-C $conf "deps.check") -ceq "on") }
+# deps.check=on, and a code or data plan in the phase
+function Test-DepsPhase($conf, [string]$phase) { return ((Test-DepsOn $conf) -and (Test-CodeProfilePhase $conf $phase)) }
+function Test-DepsPy {
+    if ($null -eq $script:CodePy -or $script:CodePy -eq "") { $script:CodePy = Get-CheckPython }
+    return ($script:CodePy -ne "")
+}
+function Invoke-DepTool([string[]]$toolArgs) { return @(Invoke-PyTool $script:CodePy "deptools.py" $toolArgs) }
+# packages added to the manifests since the phase's base (since HEAD without BASELINE.md) that no
+# plan declares: @{ lines; ok }
+function Invoke-DepsGuard($conf, [string]$phase) {
+    if (-not (Test-DepsPhase $conf $phase)) { return @{ lines = @(); ok = $true } }
+    if (-not (Test-DepsPy)) { return @{ lines = @("deps: not checked (needs Python 3)"); ok = $true } }
+    $base = Get-CodeBase $phase; if ($base -eq "") { $base = "-" }
+    $r = @(Invoke-DepTool @("guard", $Root, $phase, $base))
+    $first = ""; if ($r.Count -gt 0) { $first = $r[0] }
+    return @{ lines = @($r | Select-Object -Skip 1); ok = ($first -ceq "#guard 0") }
 }
 
 # tools: the code tools gsd-hyb will run, as configured and as detected

@@ -57,15 +57,19 @@ parity scenario; show the plan of each step and wait for approval before startin
 - **A.** Clean-code rules in the `code` (and `data`) profile; keys `code.lint` / `code.test`
   detected from the project's own config; `precheck` runs them, with a phase-start baseline so
   only new lint problems fail.
-- **B.** Dependencies decided in research and planning: `<deps>` per plan, a package outside it
-  becomes a Rule 4 checkpoint with alternatives, and a script diffs the manifests at wave end.
+- **B.** Dependencies decided in research and planning: `deps:` in one wave-1 plan, a package
+  outside it becomes a Rule 4 checkpoint with alternatives, and a script diffs the manifests.
+  B-a done; B-b = `deps-check` against the public registries and OSV.dev.
 - **C.** `index` (Python tool in `runtime/tools/`): `.gsd/CODE_INDEX.md`, `<reuse>` per task,
   duplicate and long-function warnings in PRECHECK.
 - **D.** `/refactor N` (`refactor=off|manual|auto`, `auto` only at `quality`): green baseline,
   only the phase's files and objective findings, no findings no call, a red test resets.
 
-Step A is done (2026-12-14; parity 158/158). Next: step B, which also covers the toolchain and the
-commands for languages `codetools.py` does not detect. gsd-hyb never installs or chooses tools.
+Step A is done (2026-12-14; parity 158/158). Step B-a is done (2026-12-14; parity 171/171):
+role rules, `deps:`, plan-check rules and the manifest guard (`runtime/tools/deptools.py`, key
+`deps.check`). Next: step B-b (`deps-check`: registries and OSV.dev, offline fixtures via
+`GSD_HYB_REGISTRY_FILE`; ask about quota before the one Haiku call that checks WebSearch/WebFetch
+for the Claude researcher). gsd-hyb never installs or chooses tools.
 
 ### 2.2 IDE run of the `quality` level (acceptance, reviewer and 7b) — Claude-heavy (medium)
 
@@ -161,7 +165,7 @@ See section 4.
 ### The two scripts
 
 - Same behaviour, byte for byte: same output, same files. Every feature goes into both.
-- `gsd-hyb.ps1`: Windows PowerShell 5.1, ASCII only, CRLF. Pitfalls already met:
+- `gsd-hyb.ps1`: Windows PowerShell 5.1, ASCII only, LF in the repository (.gitattributes). Pitfalls already met:
   - function names are case-insensitive (`Get-OptS` overrode `Get-Opts`);
   - `$event` is an automatic variable;
   - PS 5.1 drops empty-string arguments to native programs: pass `-` as the empty value;

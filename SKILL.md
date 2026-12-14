@@ -162,6 +162,11 @@ config written by gsd-hyb 1.1 or older has no `code.*` keys and runs no code too
 offer `HYB set code.lint=auto code.typecheck=auto code.test=auto code.format=auto`. `HYB tools`
 needs Python 3 to detect; without it, tell the user to install it or give the commands.
 
+Dependencies, in the same message: with `deps.check=on` (default) new packages are chosen in
+research and declared by one wave-1 plan (`deps:`); the executor stops and asks before adding any
+other package, and a package added without approval fails the phase's precheck. A config without
+the key (1.1 and older) runs no dependency checks: on re-apply, offer `HYB set deps.check=on`.
+
 ### 4. Proposal: preset C (default)
 
 Present preset C as the token-optimized recommendation, with the labels exactly as below:
@@ -330,6 +335,9 @@ Tell the user:
   the executor runs `lint` before each commit; `precheck` runs the test suite and fails only on
   new lint or type problems; the formatter (when the project has one) commits `style(phase-N)` at
   the end of each wave. `/gsd-hyb tools` shows what runs.
+- **Dependencies** (code and data plans): new packages come from research and one plan's
+  `deps:`; the executor asks you before adding any other, with alternatives (always including
+  "no library"); `plan-check`, `lint` and `precheck` check it without tokens.
 - **Report:** `/gsd-hyb report` shows cost, quota and first-pass rate per phase, with advice
   (e.g. a cheaper planner after 3 first-pass phases). Optional `report.phase_cost_usd` warns when
   a phase's Claude cost goes above it.

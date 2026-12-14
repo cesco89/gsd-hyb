@@ -16,6 +16,18 @@ explicit so that every role applies the same one.
 - Prefer primary sources: the project's code (cite `file:line`), official documentation, release
   notes. Record the versions you checked.
 - For every option you compare, state what it costs to adopt and what it rules out later.
+- Dependencies: first what the project already has (its manifests), then the standard library,
+  only then a new package. Every new package goes in the `## Dependencies Identified` table of
+  RESEARCH.md, columns `Ecosystem | Package | Version | Purpose | Dev | Rejected alternative`
+  (exact version; the rejected alternative may be "no library: about N lines"), followed by a
+  "Minimal use" note per package: the import and the calls this phase needs, for that version.
+- Never choose a package that is deprecated, archived or abandoned (no release in about 18 months
+  and open security issues), or an old major version without a reason: check its registry page
+  and repository. Prefer what the ecosystem's own documentation recommends.
+- Toolchain: when the project has no test runner, linter or formatter configured yet (a new
+  project, or a language whose tools gsd-hyb does not detect), add a "Toolchain" section: the
+  standard choice for the ecosystem (its packages go in the Dependencies table as dev), its
+  config files, and the command that runs each one from the project root.
 
 ## planner
 
@@ -25,6 +37,14 @@ explicit so that every role applies the same one.
 - Plans of the same wave must not edit the same files.
 - Plan only what the must-haves need: no task "for later", no option, layer or abstraction nobody
   asked for. Prefer code the project already has and the standard library.
+- New packages: one wave-1 plan lists them in its frontmatter, `deps: [name, ...]` (names as in the
+  manifest), each one in the Dependencies table of RESEARCH.md. Its first task installs them at
+  those versions, writes the config of any new tool, registers the Toolchain commands with
+  `bash .agents/gsd-hyb/gsd-hyb.sh set "code.test=<command>"` (likewise code.lint,
+  code.typecheck, code.format), and its `<verify>` imports every new package. No other plan adds
+  packages.
+- Only one well-known package and no RESEARCH.md: write the Dependencies table yourself in
+  `.gsd/phases/N/RESEARCH.md` (same columns). A choice between several packages needs research.
 
 ## executor
 
@@ -37,6 +57,11 @@ explicit so that every role applies the same one.
   parameters, abstractions or functions. A short comment only where the purpose is not obvious.
 - Reuse what the project already has. Extract a shared function at the second real use, not
   before.
+- Install only the packages in your plan's `deps:`, at the versions in RESEARCH.md, and use them
+  as its "Minimal use" shows. A package that is not in `deps:` is not a blocking issue to fix
+  yourself (GSD Rule 3): it is an architectural decision (Rule 4). Stop at a checkpoint that
+  gives the package and why, at least one alternative (always "no library: about N lines"), and
+  what each costs. When the user approves one, add it to your plan's `deps:` before installing it.
 - Before each task commit, lint the files you changed:
   `bash .agents/gsd-hyb/gsd-hyb.sh lint --phase <N> <files>` (PowerShell:
   `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/gsd-hyb/gsd-hyb.ps1 lint --phase <N> <files>`).
@@ -52,6 +77,7 @@ explicit so that every role applies the same one.
 - A must-have without passing evidence is FAIL, whatever the summary says.
 - PRECHECK.md, Code tools: every lint or type problem listed as new is a gap; so is a new rule
   suppression whose reason is not in its plan's summary.
+- PRECHECK.md, Dependencies: every undeclared package is a gap.
 
 ## debugger
 
