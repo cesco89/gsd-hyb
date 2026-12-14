@@ -699,7 +699,8 @@ off) gsd-hyb checks that contract without a model, for plans with the `code` or 
 
 | Step | Who | What |
 |------|-----|------|
-| Research | researcher | Existing dependencies first, then the standard library, then a new package. Every new package goes in the `## Dependencies Identified` table of `RESEARCH.md` (`Ecosystem \| Package \| Version \| Purpose \| Dev \| Rejected alternative`), with a "Minimal use" note; no deprecated, archived or abandoned package. A new project without a test runner, linter or formatter gets a "Toolchain" section. For one well-known package the planner may write the table itself |
+| Research | researcher | Existing dependencies first, then the standard library, then a new package. Every new package goes in the `## Dependencies Identified` table of `RESEARCH.md` (`Ecosystem \| Package \| Version \| Purpose \| Dev \| Rejected alternative`), with a "Minimal use" note; no deprecated, archived or abandoned package, each candidate checked with `deps-check --package`. A new project without a test runner, linter or formatter gets a "Toolchain" section. For one well-known package the planner may write the table itself. On Claude the researcher may read web pages (`WebSearch`, `WebFetch`) |
+| `deps-check` | script | Each row of the Dependencies table checked on its public registry and on OSV.dev (see below): after research (on Claude automatically, with one researcher fix on errors; on Gemini the chat runs it) and again in `plan-check`, whose errors block `/execute` |
 | Planning | planner | One wave-1 plan lists the new packages in its frontmatter, `deps: [zod, dayjs]`. Its first task installs them, writes the configs of new tools and runs `set code.test=<command>` (and the other `code.*` keys) for the toolchain |
 | `plan-check` | script | Errors: `deps:` in more than one plan or outside wave 1; a package of `deps:` not in the Dependencies table. Warnings: a package already installed; a plan that changes a manifest or lockfile without `deps:` |
 | Execution | executor | Installs only what `deps:` lists. Any other package is an architectural decision (GSD Rule 4, not Rule 3): it stops at a checkpoint with the package, the reason and the alternatives, always including "no library". A package you approve is added to the plan's `deps:`. With `deps.auto=dev`, a package the Dependencies table lists with Dev = yes (test, lint, format, type tools) needs no checkpoint |
@@ -712,6 +713,56 @@ Manifests read (anywhere in the repository): `package.json`, `requirements*.txt`
 `conanfile.txt`. Names compare without case and `-` / `_` / `.` differences; a Maven or Gradle
 package may be written as `group:artifact` or as the artifact alone. A config written by gsd-hyb
 1.1 or older has no `deps.check` key and runs no dependency checks.
+
+#### Registry check (`deps-check`)
+
+A model can name a package that does not exist, a version that was never published, or a library
+that was abandoned years ago. `deps-check` asks the registries, without a model and without
+tokens, and writes `.gsd/phases/N/DEPS-CHECK.md`:
+
+| Ecosystem column | Registry asked |
+|------------------|----------------|
+| npm (yarn, pnpm, bun) | registry.npmjs.org |
+| PyPI (pip, poetry, uv) | pypi.org |
+| crates.io (cargo) | crates.io |
+| Go | proxy.golang.org |
+| Packagist (composer) | repo.packagist.org |
+| RubyGems | rubygems.org |
+| NuGet | api.nuget.org |
+| Maven, Gradle | Maven Central, then Google Maven and the Gradle plugin portal |
+| pub.dev (Dart, Flutter) | pub.dev |
+| Hex (Elixir, Erlang) | hex.pm |
+| a `github:` or `github.com/...` Version | api.github.com |
+| all of the above except GitHub | OSV.dev, for known vulnerabilities in that version |
+
+- **Errors** (block `/execute` through `plan-check`): the package or the version does not exist;
+  the package is deprecated, abandoned or discontinued; the version is yanked, retracted, retired
+  or unlisted; a known vulnerability in that version; a GitHub repository that is archived or a
+  tag that does not exist.
+- **Warnings** (for the researcher to judge): last release older than 18 months; an older major
+  version than the latest; a version that is a range rather than an exact one; a GitHub source
+  pinned to a branch or to nothing; a registry that cannot be reached (offline never blocks).
+- **Not checked**, with the reason: Swift, vcpkg, Conan and other ecosystems without a central
+  registry, git sources outside GitHub, a Maven package without its group.
+- **Packages from GitHub.** The researcher uses one only when the package is not on its registry,
+  or when you ask for it, and writes Version as `github:<owner>/<repo>#<tag or commit>`. The check
+  then asks GitHub instead of the registry: the repository exists and is not archived, the tag or
+  commit exists (a branch is a warning: it moves), the last push. OSV has no data for git sources.
+  The manifest still names the package as usual, so the dependency guard works the same way.
+- **A package you asked for by name** stays in the table even when a check fails: the researcher
+  names the problem, and after its one fix `deps-check` stops with the errors for you. Choose
+  another package, or keep it with `set "deps.registry.skip=<name>"`.
+- **Privacy.** Only the ecosystem, the package name and the version are sent, with a generic
+  User-Agent; nothing about the project. An ecosystem the project sends to its own registry is
+  never sent: `.npmrc` / `.yarnrc.yml` registries (whole npm, or only the scopes that have one),
+  `pip.conf`, a pip index in `requirements*.txt`, `pyproject.toml` or `Pipfile`, `NuGet.config`,
+  `.cargo/config.toml` registries, `composer.json` repositories, another `Gemfile` source, a
+  private Maven repository, a pub `hosted:` URL, a Hex organization, `GOPRIVATE`. Names or
+  patterns in `deps.registry.skip` (`@acme/*,internal-*,npm:left-pad`) are never sent either.
+- Answers are cached for 24 hours in `.gsd-hyb/deps-cache.json`; each request times out after 10
+  seconds. `deps.registry=off` turns the network off (the dependency guard keeps working).
+- During research, `deps-check --package npm:chalk@5.3.0,pypi:requests@2.32.4` checks candidates
+  before they are written (also `maven:org.slf4j:slf4j-api@2.0.13`, `github:owner/repo#v1.2.0`).
 
 ### Checkpoints: when an executor stops
 
@@ -806,6 +857,7 @@ earlier phases. `handoff` writes it on demand.
 | `.gsd-hyb/` | Backups, sync backups, `claude-runs.log`, `usage.log` | No (ignored) |
 | `.gsd/phases/N/PRECHECK.md` | Precheck results | Yes, with the phase (`cleanup` and `claude-run` commit it) |
 | `.gsd/phases/N/<n>-CHECKPOINT.md` | Where a stopped plan stopped, and your answer | Yes, with the phase |
+| `.gsd/phases/N/DEPS-CHECK.md` | The Dependencies table checked on the registries and OSV.dev | Yes, with the phase |
 | `.gsd/phases/N/BASELINE.md` | The phase's base commit and the linter problems before it (code tools, dependency guard) | Yes, with the phase |
 | `.gsd/HANDOFF.md` | Handoff for the next chat | No (ignored; regenerated) |
 | `.gsd/checks/` | Your project checks and `banned.txt` | Yes |
@@ -849,6 +901,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `checkpoint --phase N [--plan n --answer "..."]` | List the phase's plans stopped at a checkpoint, or record the user's answer to one (refused while its commits sit on an unmerged branch) |
 | `asset --from F --to P [--size WxH] [--fit cover\|contain] [--format png\|jpg\|webp]` | Place a generated image in the project at its size and format (Python with Pillow) |
 | `plan-check --phase N` | Check the phase's plans before `/execute` (frontmatter, `<verify>` is valid bash, `<done>`, same-wave file conflicts, roadmap profile, `deps:`); write `PLAN-CHECK.md`; exit 1 on errors. The last line says whether the planner may fix them once |
+| `deps-check --phase N` \| `--package <eco>:<name>@<version>[,...]` | Check the packages of the phase's Dependencies table (or the ones named) on their public registries and OSV.dev; write `DEPS-CHECK.md` (`--phase`); exit 1 on errors. The last line says whether the researcher may fix them once |
 | `report [--phase N]` | Cost, quota and verification per phase, then advice |
 | `handoff` | Write `.gsd/HANDOFF.md` for the last verified phase |
 | `mark --phase N [--event name]` | Record a Gemini quota snapshot by hand |
@@ -858,7 +911,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries` (`0|1`),
 `acceptance` (`on|off`), `reviewer` (`off|all|<profiles>`), `artist` (`on|off`), `artist.model` (`flash|pro|inherit`), `acceptance.model`, `reviewer.model` (and `.effort`),
 `code.lint`, `code.typecheck`, `code.test`, `code.format` (`auto|off|<command>`), `deps.check` (`on|off`), `deps.auto` (`off|dev`),
-`project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
+`deps.registry` (`on|off`), `deps.registry.skip` (names or patterns), `project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
 `chat.recommended`, `gemini.alias.{flash,pro,inherit}`, `claude.billing`,
 `claude.max_budget_usd`, `gemini.billing`, `claude.permission.readonly`,
 `claude.permission.code`, `report.phase_cost_usd`. Roles: `researcher planner executor verifier debugger escalation`.

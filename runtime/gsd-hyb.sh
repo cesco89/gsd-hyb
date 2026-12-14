@@ -7,6 +7,7 @@
 #   gsd-hyb.sh lint-artifacts --phase <N>         check the profile of a phase's plans and reports
 #   gsd-hyb.sh precheck --phase <N> [--timeout S]  run the plans' verify commands and profile checks
 #   gsd-hyb.sh plan-check --phase <N>             check a phase's plans before /execute (no tokens)
+#   gsd-hyb.sh deps-check --phase <N> | --package <eco>:<name>@<version>[,...]   packages on their registries
 #   gsd-hyb.sh lint [--phase <N>] [file...]       linter, type checker and dependency guard on these files
 #   gsd-hyb.sh tools                              the project's code tools: configured and detected
 #   gsd-hyb.sh checkpoint --phase <N> [--plan <n> --answer "<text>"]   list or answer stopped plans
@@ -206,6 +207,7 @@ check_conf() {  # check_conf <file> -> prints errors
   x="$(get_c plan_check.retries "$f")"; [ -z "$x" ] || in_list "$x" "0 1" || echo "plan_check.retries must be 0 or 1 (got '$x')"
   x="$(get_c deps.check "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "deps.check must be on|off (got '$x')"
   x="$(get_c deps.auto "$f")"; [ -z "$x" ] || in_list "$x" "off dev" || echo "deps.auto must be off|dev (got '$x')"
+  x="$(get_c deps.registry "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "deps.registry must be on|off (got '$x')"
   for m in lint typecheck test format; do
     x="$(get_c "code.$m" "$f")"; in_list "$x" "on yes true" && echo "code.$m must be auto, off or a command (got '$x')"
   done
@@ -873,9 +875,9 @@ check_run_args() {
   done
   if [ -n "$phase" ] && ! printf '%s' "$phase" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then add_err "--phase must be a phase number (got '$phase')"; fi
   case "$role" in
-    researcher) usage="claude-run --role researcher --phase <N>   |   claude-run --role researcher --mode map"
-      in_list "$mode" "research map" || add_err "--mode must be research or map"
-      [ "$mode" = research ] && [ -z "$phase" ] && add_err "--phase is required" ;;
+    researcher) usage="claude-run --role researcher --phase <N> [--mode fix]   |   claude-run --role researcher --mode map"
+      in_list "$mode" "research map fix" || add_err "--mode must be research, map or fix"
+      [ "$mode" != map ] && [ -z "$phase" ] && add_err "--phase is required" ;;
     planner) usage="claude-run --role planner --phase <N> [--mode gaps|fix]"
       in_list "$mode" "standard gaps fix" || add_err "--mode must be standard, gaps or fix"
       [ -z "$phase" ] && add_err "--phase is required" ;;
@@ -963,6 +965,8 @@ continuation: $cprel   (the user answered this plan's checkpoint: see GSD-HYB ch
     precheck_run "$phase" 300 | sed 's/^/gsd-hyb > /'
   fi
   set -- -p --model "$model" --effort "$effort" --output-format json --permission-mode "$perm" --no-session-persistence
+  # the researcher reads documentation, changelogs and registry pages
+  if [ "$role" = researcher ]; then set -- "$@" --allowedTools WebSearch WebFetch; fi
   local sb="" CLAUDE_CWD=""
   if [ "$role" = acceptance ]; then
     # sandbox: a folder with SPEC, ROADMAP and the phase's plans only, so the code cannot be read
@@ -1049,6 +1053,19 @@ EOF
     else c="$(save_gsd_artifacts "$msg" 0 ".gsd/phases/$phase")"; fi
     [ -n "$c" ] && echo "gsd-hyb > $c"
     lint_phase "$phase" | sed 's/^/gsd-hyb > /'
+    # the Dependencies table on the public registries (no tokens); errors: one researcher fix
+    if [ "$role" = researcher ] && [ "$mode" != map ] && deps_registry_on; then
+      c="$(deps_check_run "$phase")"
+      printf '%s\n' "$c" | sed 's/^/gsd-hyb > /'
+      case "$c" in
+        *"next: fix the research once"*)
+          if [ "$mode" = research ]; then
+            echo "----"; printf '%s\n' "$result"
+            echo "gsd-hyb > deps-check found errors: running the researcher once more with --mode fix"
+            exec "${BASH:-bash}" "$RUNTIME_DIR/gsd-hyb.sh" claude-run --role researcher --phase "$phase" --mode fix
+          fi ;;
+      esac
+    fi
     if [ "$role" = planner ] && [ "$(get_c plan_check)" = on ]; then
       c="$(plan_check_run "$phase")"
       printf '%s\n' "$c" | sed 's/^/gsd-hyb > /'
@@ -1578,7 +1595,7 @@ EOF2
       while IFS= read -r rec; do
         case "$rec" in E"	"*) add_e "${rec#E	}" ;; W"	"*) add_w "${rec#W	}" ;; esac
       done <<EOF3
-$(deptools plan-check "$ROOT" "$phase")
+$(deptools plan-check "$ROOT" "$phase" "$(deps_registry_flag)" "$(deps_skip)")
 EOF3
     else add_w "deps: not checked (needs Python 3)"; fi
   fi
@@ -2061,6 +2078,41 @@ deptools() { "$CODE_PY" "$RUNTIME_DIR/tools/deptools.py" "$@" | tr -d '\r'; }
 # deps_auto: off | dev (deps.auto; dev = a Dev package of RESEARCH.md needs no checkpoint)
 deps_auto() { local a; a="$(get_c deps.auto)"; printf '%s' "${a:-off}"; }
 
+# deps.registry (on unless off): deps-check sends each new package's ecosystem, name and version to
+# its public registry and to OSV.dev; deps.registry.skip names packages never sent
+deps_registry_flag() { if [ "$(get_c deps.registry)" = off ]; then printf off; else printf on; fi; }
+deps_registry_on() { deps_on && [ "$(deps_registry_flag)" = on ]; }
+deps_skip() { local s; s="$(get_c deps.registry.skip)"; printf '%s' "${s:--}"; }
+# deps_check_run <phase>: writes .gsd/phases/<N>/DEPS-CHECK.md and prints the report; returns 1 on errors
+deps_check_run() {
+  local res
+  deps_py || { echo "deps-check: not run (needs Python 3)"; return 0; }
+  res="$(deptools deps-check "$ROOT" "$1" "$(deps_skip)")"
+  printf '%s\n' "$res" | sed '/^#deps-check /d'
+  [ "$(printf '%s\n' "$res" | head -n 1)" = "#deps-check 0" ]
+}
+# deps-check --phase N | --package <eco>:<name>@<version>[,...]: packages on their registries (no tokens)
+cmd_deps_check() {
+  local pkg phase res u="usage: deps-check --phase <N>   |   deps-check --package <ecosystem>:<name>@<version>[,...]"
+  [ -f "$CONF" ] || fail "no config"
+  pkg="$(opt package "$@")"
+  if [ -n "$pkg" ]; then
+    [ "$pkg" != 1 ] || fail "$u"
+    [ "$(deps_registry_flag)" = on ] || { echo "deps-check: skipped (deps.registry=off: no registry is contacted)"; return 0; }
+    deps_py || fail "deps-check needs Python 3"
+    res="$(deptools deps-package "$ROOT" "$pkg" "$(deps_skip)")"
+    printf '%s\n' "$res" | sed '/^#deps-check /d'
+    [ "$(printf '%s\n' "$res" | head -n 1)" = "#deps-check 0" ] || exit 1
+    return 0
+  fi
+  phase="$(phase_arg "$u" "$@")" || exit 1
+  [ -d "$ROOT/.gsd/phases/$phase" ] || fail "phase directory not found: .gsd/phases/$phase"
+  deps_on || { echo "deps-check: skipped (deps.check=off)"; return 0; }
+  [ "$(deps_registry_flag)" = on ] || { echo "deps-check: skipped (deps.registry=off: no registry is contacted)"; return 0; }
+  deps_py || fail "deps-check needs Python 3"
+  deps_check_run "$phase" || exit 1
+}
+
 # deps_guard <phase>: packages added to the manifests since the phase's base (since HEAD without
 # BASELINE.md) that no plan declares; prints the report lines and returns 1 when there are any
 deps_guard() {
@@ -2473,6 +2525,7 @@ case "$CMD" in
   lint-artifacts) cmd_lint_artifacts "$@" ;;
   precheck) cmd_precheck "$@" ;;
   plan-check) cmd_plan_check "$@" ;;
+  deps-check) cmd_deps_check "$@" ;;
   lint) cmd_lint "$@" || exit 1 ;;
   tools) cmd_tools ;;
   checkpoint) cmd_checkpoint "$@" ;;
@@ -2490,5 +2543,5 @@ case "$CMD" in
   sync) cmd_sync ;;
   cleanup) cmd_cleanup "$@" ;;
   claude-run) cmd_claude_run "$@" ;;
-  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

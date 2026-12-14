@@ -13,7 +13,7 @@
 # exit code, output (timestamps normalized) and every file of the project (timestamps in paths
 # normalized). Not covered: detect, install (network), sync, cleanup (Antigravity worktrees) and
 # claude-run (model calls). Fixed clock, commit dates and Gemini quota readings keep logs and
-# hashes identical between the two copies.
+# hashes identical between the two copies. Registry answers come from a file (no network).
 
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,6 +40,10 @@ WORK="$(mktemp -d)"
 export GSD_HYB_NOW="2026-12-13T12:00:00" GSD_HYB_USAGE_FILE=none GSD_HYB_LOCALE=it-IT
 export GIT_AUTHOR_DATE="2026-12-13T12:00:00" GIT_COMMITTER_DATE="2026-12-13T12:00:00"
 cleanup_work() { if [ "$KEEP" = 1 ]; then echo "kept: $WORK"; else rm -rf "$WORK"; fi; }
+# deps-check and plan-check never reach the network: every registry answer comes from this file
+# (a URL not in it is a 404); scenario 10 fills it
+printf '{}\n' > "$WORK/registry.json"
+export GSD_HYB_REGISTRY_FILE="$(if command -v cygpath >/dev/null 2>&1; then cygpath -m "$WORK/registry.json"; else printf '%s' "$WORK/registry.json"; fi)"
 trap cleanup_work EXIT
 
 if [ -z "$GSD_SRC" ]; then
@@ -633,7 +637,7 @@ for d in "$P_PS" "$P_SH"; do
   (cd "$d" && git add -A && gitc commit -qm "chore: project")
 done
 step "init-config C (deps.check=on)" init-config --preset C
-step "set code profile, code tools off" set project.profiles=code project.profile=code code.lint=off code.typecheck=off code.test=off code.format=off
+step "set code profile, code tools off" set project.profiles=code project.profile=code code.lint=off code.typecheck=off code.test=off code.format=off deps.registry=off
 step "set deps.check=maybe (refused)" set deps.check=maybe
 step "plan-check (deps: errors)" plan-check --phase 1
 # the planner fixes the plans: deps: only in plan 1, lodash researched, no manifest in plan 3
@@ -728,6 +732,123 @@ for d in "$P_PS" "$P_SH"; do printf 'Blocked: STRIPE_KEY is not set.\n' > "$d/.g
 step "set executor on gemini" set executor.engine=gemini executor.model=flash
 step "checkpoint: open, no frontmatter" checkpoint --phase 1
 step "checkpoint answer (gemini resume line)" checkpoint --phase 1 --plan 1 --answer "done: the key is set"
+
+# ---------------------------------------------------------------- scenario 10: registries
+echo; echo "scenario 10: deps-check (registries, OSV, GitHub, private packages)"
+cat > "$WORK/registry.json" <<'JSON'
+{
+  "https://registry.npmjs.org/zod": {"body": {"dist-tags": {"latest": "3.23.8"}, "modified": "2026-10-01T00:00:00Z", "versions": {"3.22.0": {}, "3.23.8": {}}}},
+  "https://registry.npmjs.org/chalk": {"body": {"dist-tags": {"latest": "5.3.0"}, "modified": "2026-09-01T00:00:00Z", "versions": {"4.1.2": {}, "5.3.0": {}}}},
+  "https://registry.npmjs.org/request": {"body": {"dist-tags": {"latest": "2.88.2"}, "modified": "2024-01-01T00:00:00Z", "versions": {"2.88.2": {"deprecated": "request has been deprecated, see https://github.com/request/request/issues/3142"}}}},
+  "https://registry.npmjs.org/lodash": {"body": {"dist-tags": {"latest": "4.17.21"}, "modified": "2026-01-01T00:00:00Z", "versions": {"4.17.15": {}, "4.17.21": {}}}},
+  "https://registry.npmjs.org/dayjs": {"body": {"dist-tags": {"latest": "1.11.13"}, "modified": "2026-08-01T00:00:00Z", "versions": {"1.11.13": {}}}},
+  "https://api.osv.dev/v1/querybatch": {"osv": {"npm:lodash@4.17.15": ["GHSA-p6mc-m468-83gw", "GHSA-29mw-wpgm-hmr9"], "PyPI:requests@2.32.4": []}},
+  "https://pypi.org/pypi/requests/json": {"body": {"info": {"version": "2.32.4", "classifiers": ["Development Status :: 5 - Production/Stable"]}, "releases": {"2.32.0": [{"yanked": true, "yanked_reason": "conflict with CVE fix", "upload_time_iso_8601": "2024-05-20T00:00:00Z"}], "2.32.4": [{"yanked": false, "upload_time_iso_8601": "2026-06-09T00:00:00Z"}]}, "urls": [{"upload_time_iso_8601": "2026-06-09T00:00:00Z"}]}},
+  "https://crates.io/api/v1/crates/serde": {"body": {"crate": {"max_stable_version": "1.0.230", "updated_at": "2026-12-01T00:00:00Z"}, "versions": [{"num": "1.0.230", "created_at": "2026-12-01T00:00:00Z", "yanked": false}, {"num": "1.0.200", "created_at": "2024-05-01T00:00:00Z", "yanked": false}]}},
+  "https://proxy.golang.org/github.com/golang/protobuf/@latest": {"body": {"Version": "v1.5.4", "Time": "2024-03-06T00:00:00Z"}},
+  "https://proxy.golang.org/github.com/golang/protobuf/@v/list": {"body": "v1.5.3\nv1.5.4\n"},
+  "https://proxy.golang.org/github.com/golang/protobuf/@v/v1.5.4.mod": {"body": "// Deprecated: Use the \"google.golang.org/protobuf\" module instead.\nmodule github.com/golang/protobuf\n\ngo 1.17\n"},
+  "https://proxy.golang.org/github.com/!burnt!sushi/toml/@latest": {"body": {"Version": "v1.4.0", "Time": "2026-06-01T00:00:00Z"}},
+  "https://proxy.golang.org/github.com/!burnt!sushi/toml/@v/list": {"body": "v1.3.0\nv1.3.2\nv1.4.0\n"},
+  "https://proxy.golang.org/github.com/!burnt!sushi/toml/@v/v1.4.0.mod": {"body": "module github.com/BurntSushi/toml\n\nretract (\n\t[v1.3.0, v1.3.2] // broken parser\n)\n"},
+  "https://repo.packagist.org/p2/fzaninotto/faker.json": {"body": {"minified": "composer/2.0", "packages": {"fzaninotto/faker": [{"version": "v1.9.2", "time": "2020-12-11T09:56:16+00:00", "abandoned": true}, {"version": "v1.9.1", "time": "2019-12-12T00:00:00+00:00"}]}}},
+  "https://rubygems.org/api/v1/versions/rails.json": {"body": [{"number": "8.1.0", "created_at": "2026-10-01T00:00:00Z", "prerelease": false}, {"number": "7.2.1", "created_at": "2024-08-22T00:00:00Z", "prerelease": false}]},
+  "https://api.nuget.org/v3/registration5-gz-semver2/newtonsoft.json/index.json": {"body": {"items": [{"@id": "https://api.nuget.org/v3/registration5-gz-semver2/newtonsoft.json/page/1.json", "lower": "12.0.1", "upper": "13.0.4"}]}},
+  "https://api.nuget.org/v3/registration5-gz-semver2/newtonsoft.json/page/1.json": {"body": {"items": [{"catalogEntry": {"version": "13.0.3", "listed": true, "published": "2023-03-08T00:00:00Z"}}, {"catalogEntry": {"version": "13.0.4", "listed": true, "published": "2026-09-16T00:00:00Z"}}]}},
+  "https://repo1.maven.org/maven2/org/slf4j/slf4j-api/maven-metadata.xml": {"body": "<metadata><versioning><versions><version>2.0.13</version><version>2.0.20</version><version>2.1.0-alpha1</version></versions><lastUpdated>20260922101500</lastUpdated></versioning></metadata>"},
+  "https://dl.google.com/android/maven2/androidx/core/core-ktx/maven-metadata.xml": {"body": "<metadata><versioning><versions><version>1.13.1</version><version>1.19.1</version></versions><lastUpdated>20261202000000</lastUpdated></versioning></metadata>"},
+  "https://pub.dev/api/packages/pedantic": {"body": {"isDiscontinued": true, "replacedBy": "lints", "latest": {"version": "1.11.1", "published": "2021-06-17T00:00:00Z"}, "versions": [{"version": "1.11.1"}]}},
+  "https://hex.pm/api/packages/jason": "offline",
+  "https://api.github.com/repos/chalk/ansi-styles": {"body": {"archived": false, "pushed_at": "2026-10-01T00:00:00Z"}},
+  "https://api.github.com/repos/chalk/ansi-styles/commits/main": {"body": {}},
+  "https://api.github.com/repos/atom/atom": {"body": {"archived": true, "pushed_at": "2023-01-03T00:00:00Z"}},
+  "https://api.github.com/repos/atom/atom/git/ref/tags/v1.60.0": {"body": {}}
+}
+JSON
+P_PS="$WORK/ps10/proj"; P_SH="$WORK/sh10/proj"
+make_project "$P_PS"; make_project "$P_SH"
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd/phases/1"
+  printf '# Roadmap\n\n## Phases\n\n### Phase 1: Api\n**Profile:** code\n' > "$d/.gsd/ROADMAP.md"
+  printf '{\n  "name": "app",\n  "dependencies": {\n    "express": "4.19.2"\n  }\n}\n' > "$d/package.json"
+  printf '@acme:registry=https://npm.acme.example/\n' > "$d/.npmrc"
+  printf -- '---\nphase: 1\nplan: 1\nwave: 1\nprofile: code\ndeps: [zod, chalk, lodash]\n---\n<task type="auto"><name>Install</name><files>package.json</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/1-PLAN.md"
+  (cd "$d" && git add -A && gitc commit -qm "chore: project")
+done
+step "init-config C (deps.registry=on)" init-config --preset C
+step "set code profile, code tools off" set project.profiles=code project.profile=code code.lint=off code.typecheck=off code.test=off code.format=off
+step "set deps.registry=maybe (refused)" set deps.registry=maybe
+step "deps-check bad args" deps-check
+step "deps-check --package without a value" deps-check --package
+step "deps-check --phase 1 (no RESEARCH.md)" deps-check --phase 1
+for d in "$P_PS" "$P_SH"; do
+  cat > "$d/.gsd/phases/1/RESEARCH.md" <<'MD'
+# Research
+
+## Dependencies Identified
+
+| Ecosystem | Package | Version | Purpose | Dev | Rejected alternative |
+|---|---|---|---|---|---|
+| npm | `zod` | 3.23.8 | validation | no | no library |
+| npm | [chalk](https://github.com/chalk/chalk) | 9.9.9 | colours | no | kleur |
+| npm | left-padz | 1.0.0 | padding | no | no library |
+| npm | request | 2.88.2 | http | no | fetch |
+| npm | lodash | 4.17.15 | utilities | no | no library |
+| npm | dayjs | ^1.11 | dates | no | moment |
+| npm | @acme/ui | 1.0.0 | design system | no | - |
+| npm | internal-tool | 1.0.0 | build | yes | - |
+| npm | ansi-styles | github:chalk/ansi-styles#main | colours | no | - |
+| npm | atom | https://github.com/atom/atom/releases/tag/v1.60.0 | editor | no | - |
+| npm | mylib | git+https://gitlab.com/me/mylib.git#v1 | helper | no | - |
+| PyPI | requests | 2.32.0 | http | no | httpx |
+| PyPI | requests | 2.32.4 | http | no | httpx |
+| crates.io | serde | 1.0.200 | json | no | - |
+| Go | github.com/golang/protobuf | 1.5.4 | protobuf | no | - |
+| Go | github.com/BurntSushi/toml | v1.3.2 | config | no | - |
+| Composer | fzaninotto/faker | v1.9.2 | fixtures | yes | - |
+| Ruby | rails | 7.2.1 | web | no | - |
+| NuGet | Newtonsoft.Json | 13.0.3 | json | no | System.Text.Json |
+| Maven | org.slf4j:slf4j-api | 2.0.13 | logging | no | - |
+| Gradle | androidx.core:core-ktx | 1.13.1 | android | no | - |
+| Maven | slf4j-simple | 2.0.13 | logging | no | - |
+| Dart | pedantic | 1.11.1 | lints | yes | - |
+| Elixir | jason | 1.4.4 | json | no | - |
+| Swift | Alamofire | 5.9.0 | http | no | - |
+| Conda | numpy | 2.1.0 | arrays | no | - |
+MD
+done
+step "deps-check --phase 1 (errors, attempt 1: fix once)" deps-check --phase 1
+step "deps-check --phase 1 again (attempt 2: stop)" deps-check --phase 1
+step "plan-check (registry errors)" plan-check --phase 1
+step "set deps.registry.skip" set "deps.registry.skip=internal-*,npm:request,atom/atom"
+step "deps-check (skip list)" deps-check --phase 1
+step "deps-check --package (errors)" deps-check --package "npm:zod@3.23.8,npm:left-padz@1.0.0,github:atom/atom#v1.60.0,pypi:requests==2.32.4,swift:Alamofire@5.9.0"
+step "deps-check --package (ok)" deps-check --package "npm:zod@3.23.8"
+step "deps-check --package (bad spec)" deps-check --package "zod"
+# the project sends PyPI packages to its own index: never sent
+for d in "$P_PS" "$P_SH"; do printf '[global]\nindex-url = https://pypi.acme.example/simple\n' > "$d/pip.conf"; done
+step "deps-check (private PyPI index)" deps-check --phase 1
+# the researcher fixes the table
+for d in "$P_PS" "$P_SH"; do
+  cat > "$d/.gsd/phases/1/RESEARCH.md" <<'MD'
+# Research
+
+## Dependencies Identified
+
+| Ecosystem | Package | Version | Purpose | Dev | Rejected alternative |
+|---|---|---|---|---|---|
+| npm | zod | 3.23.8 | validation | no | no library |
+| npm | chalk | 5.3.0 | colours | no | kleur |
+| npm | lodash | 4.17.21 | utilities | no | no library |
+MD
+done
+step "deps-check (passes)" deps-check --phase 1
+step "plan-check (registry passes)" plan-check --phase 1
+dry_step "claude-run researcher --mode fix prompt" claude-run --role researcher --phase 1 --mode fix
+dry_step "claude-run researcher --mode bogus (refused)" claude-run --role researcher --phase 1 --mode bogus
+step "set deps.registry=off" set deps.registry=off
+step "deps-check (registry off)" deps-check --phase 1
+step "deps-check --package (registry off)" deps-check --package "npm:zod@3.23.8"
 
 echo
 echo "passed: $PASS  failed: $FAIL"

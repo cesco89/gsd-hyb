@@ -59,6 +59,22 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   table of RESEARCH.md or named in a checkpoint answer. New key `deps.auto=off|dev` (off in the
   presets): `dev` lets the executor add a package the table lists with Dev = yes without a
   checkpoint.
+- **Registry check**: new subcommand `deps-check --phase N | --package <eco>:<name>@<version>`
+  (no tokens) checks each package of the Dependencies table on its public registry (npm, PyPI,
+  crates.io, Go proxy, Packagist, RubyGems, NuGet, Maven Central and Google Maven, pub.dev, Hex;
+  GitHub for a `github:owner/repo#tag` source) and on OSV.dev, and writes
+  `.gsd/phases/N/DEPS-CHECK.md`. Errors: a package or version that does not exist, deprecated,
+  abandoned, yanked, retracted or retired, an archived repository or a missing tag, a known
+  vulnerability. Warnings: last release older than 18 months, an old major version, a range
+  instead of an exact version, a branch, a registry offline. It runs after research (`claude-run
+  --role researcher` runs it and, on errors, the researcher once more with the new `--mode fix`;
+  on Gemini a workflow block tells the chat to) and inside `plan-check`, so errors block
+  `/execute`. New keys `deps.registry=on|off` (on in the presets) and `deps.registry.skip`
+  (names or patterns never sent). Only ecosystem, name and version are sent; an ecosystem the
+  project sends to its own registry (`.npmrc`, pip index, `NuGet.config`, ...) is skipped. Answers
+  are cached for 24 hours in `.gsd-hyb/deps-cache.json`.
+- The Claude researcher may read web pages: `claude-run --role researcher` allows `WebSearch` and
+  `WebFetch` (only for that role).
 - Clean-code rules in the `code` and `data` profiles: only what the task needs, plain code, reuse
   before extracting, no rule suppression without a reason; the reviewer looks for dead code and
   needless abstractions.

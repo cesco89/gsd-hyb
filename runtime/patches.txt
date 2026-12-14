@@ -25,6 +25,9 @@ block|.agent/workflows/verify.md|@frontmatter|notice|notice.md|||
 block|.agent/workflows/debug.md|@frontmatter|notice|notice.md|||
 
 # --- research
+# dependency check after research (an earlier line lands below a later one: below the researcher)
+block|.agent/workflows/plan.md|## 5. Handle Research|deps-check|deps-check.md|||if:deps.check=on
+block|.agent/workflows/research-phase.md|## 0. Delegate the Research|deps-check|deps-check.md|||if:deps.check=on
 block|.agent/workflows/plan.md|## 5. Handle Research|route-researcher|route.{engine}.md|researcher|--phase {N}|
 block|.agent/workflows/research-phase.md|## 0. Delegate the Research|route-researcher|route.{engine}.md|researcher|--phase {N}|
 block|.agent/workflows/map.md|## 0. Delegate the Mapping|route-researcher|route.{engine}.md|researcher|--mode map|

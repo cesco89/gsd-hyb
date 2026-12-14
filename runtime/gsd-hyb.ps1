@@ -7,6 +7,7 @@ Run from the project root:
   gsd-hyb.ps1 lint-artifacts --phase <N>     check the profile of a phase's plans and reports
   gsd-hyb.ps1 precheck --phase <N> [--timeout S]  run the plans' verify commands and profile checks
   gsd-hyb.ps1 plan-check --phase <N>             check a phase's plans before /execute (no tokens)
+  gsd-hyb.ps1 deps-check --phase <N> | --package <eco>:<name>@<version>[,...]   packages on their registries
   gsd-hyb.ps1 lint [--phase <N>] [file...]       linter, type checker and dependency guard on these files
   gsd-hyb.ps1 tools                              the project's code tools: configured and detected
   gsd-hyb.ps1 checkpoint --phase <N> [--plan <n> --answer "<text>"]   list or answer stopped plans
@@ -301,6 +302,7 @@ function Test-Conf($conf) {
     $x = Get-C $conf "plan_check.retries"; if ($x -ne "" -and @("0", "1") -cnotcontains $x) { $err += "plan_check.retries must be 0 or 1 (got '$x')" }
     $x = Get-C $conf "deps.check"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "deps.check must be on|off (got '$x')" }
     $x = Get-C $conf "deps.auto"; if ($x -ne "" -and @("off", "dev") -cnotcontains $x) { $err += "deps.auto must be off|dev (got '$x')" }
+    $x = Get-C $conf "deps.registry"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "deps.registry must be on|off (got '$x')" }
     foreach ($m in @("lint", "typecheck", "test", "format")) {
         $x = Get-C $conf "code.$m"; if (@("on", "yes", "true") -ccontains $x) { $err += "code.$m must be auto, off or a command (got '$x')" }
     }
@@ -1208,7 +1210,7 @@ function Invoke-ClaudeRun {
 
     # Strict arguments: claude-run builds the prompt itself, so a wrong call must fail before any tokens are spent.
     $usage = @{
-        researcher = "claude-run --role researcher --phase <N>   |   claude-run --role researcher --mode map"
+        researcher = "claude-run --role researcher --phase <N> [--mode fix]   |   claude-run --role researcher --mode map"
         planner    = "claude-run --role planner --phase <N> [--mode gaps|fix]"
         executor   = "claude-run --role executor --phase <N> --plan .gsd/phases/<N>/<n>-PLAN.md"
         verifier   = "claude-run --role verifier --phase <N>"
@@ -1227,8 +1229,8 @@ function Invoke-ClaudeRun {
     if ($phase -ne "" -and $phase -notmatch '^\d+(\.\d+)?$') { $argErr += "--phase must be a phase number (got '$phase')" }
     switch ($role) {
         "researcher" {
-            if (@("research", "map") -notcontains $mode) { $argErr += "--mode must be research or map" }
-            if ($mode -eq "research" -and $phase -eq "") { $argErr += "--phase is required" }
+            if (@("research", "map", "fix") -notcontains $mode) { $argErr += "--mode must be research, map or fix" }
+            if ($mode -ne "map" -and $phase -eq "") { $argErr += "--phase is required" }
         }
         "planner" {
             if (@("standard", "gaps", "fix") -notcontains $mode) { $argErr += "--mode must be standard, gaps or fix" }
@@ -1298,6 +1300,8 @@ function Invoke-ClaudeRun {
 
     $cliArgs = @("-p", "--model", $model, "--effort", $effort, "--output-format", "json",
                  "--permission-mode", $perm, "--no-session-persistence")
+    # the researcher reads documentation, changelogs and registry pages
+    if ($role -eq "researcher") { $cliArgs += @("--allowedTools", "WebSearch", "WebFetch") }
     $budget = Get-C $conf "claude.max_budget_usd"
     $sb = ""
     if ($role -eq "acceptance") {
@@ -1404,6 +1408,18 @@ function Invoke-ClaudeRun {
         $c = Save-GsdArtifacts $paths $msg
         if ($c) { Write-Host "gsd-hyb > $c" }
         foreach ($l in (Get-LintReport $conf $phase).lines) { Write-Host "gsd-hyb > $l" }
+        # the Dependencies table on the public registries (no tokens); errors: one researcher fix
+        if ($role -eq "researcher" -and $mode -ne "map" -and (Test-DepsRegistryOn $conf)) {
+            $dc = Invoke-DepsCheckRun $conf $phase
+            foreach ($l in $dc.lines) { Write-Host "gsd-hyb > $l" }
+            if ($mode -eq "research" -and @($dc.lines | Where-Object { $_.StartsWith("next: fix the research once") }).Count -gt 0) {
+                Write-Host "----"; Write-Host $result.Trim()
+                Write-Host "gsd-hyb > deps-check found errors: running the researcher once more with --mode fix"
+                $ps = (Get-Process -Id $PID).Path
+                & $ps -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath claude-run --role researcher --phase $phase --mode fix
+                exit $LASTEXITCODE
+            }
+        }
         if ($role -eq "planner" -and (Get-C $conf "plan_check") -ceq "on") {
             $pc = Invoke-PlanCheckRun $conf $phase
             foreach ($l in $pc.lines) { Write-Host "gsd-hyb > $l" }
@@ -2018,7 +2034,7 @@ function Invoke-PlanCheckRun($conf, [string]$phase) {
     # new packages: deps: in one wave-1 plan, each in the Dependencies table of RESEARCH.md
     if (Test-DepsPhase $conf $phase) {
         if (Test-DepsPy) {
-            foreach ($l in @(Invoke-DepTool @("plan-check", $Root, $phase))) {
+            foreach ($l in @(Invoke-DepTool @("plan-check", $Root, $phase, (Get-DepsRegistryFlag $conf), (Get-DepsSkip $conf)))) {
                 if ($l.StartsWith("E`t")) { $errs += $l.Substring(2) } elseif ($l.StartsWith("W`t")) { $warns += $l.Substring(2) }
             }
         } else { $warns += "deps: not checked (needs Python 3)" }
@@ -2505,6 +2521,44 @@ function Test-DepsPy {
 function Invoke-DepTool([string[]]$toolArgs) { return @(Invoke-PyTool $script:CodePy "deptools.py" $toolArgs) }
 # off | dev (deps.auto; dev = a Dev package of RESEARCH.md needs no checkpoint)
 function Get-DepsAuto($conf) { $a = Get-C $conf "deps.auto"; if ($a -eq "") { return "off" } return $a }
+# deps.registry (on unless off): deps-check sends each new package's ecosystem, name and version to
+# its public registry and to OSV.dev; deps.registry.skip names packages never sent
+function Get-DepsRegistryFlag($conf) { if ((Get-C $conf "deps.registry") -ceq "off") { return "off" } return "on" }
+function Test-DepsRegistryOn($conf) { return ((Test-DepsOn $conf) -and (Get-DepsRegistryFlag $conf) -ceq "on") }
+function Get-DepsSkip($conf) { $x = Get-C $conf "deps.registry.skip"; if ($x -eq "") { return "-" } return $x }
+# writes .gsd/phases/<N>/DEPS-CHECK.md: @{ lines; ok }
+function Invoke-DepsCheckRun($conf, [string]$phase) {
+    if (-not (Test-DepsPy)) { return @{ lines = @("deps-check: not run (needs Python 3)"); ok = $true } }
+    $r = @(Invoke-DepTool @("deps-check", $Root, $phase, (Get-DepsSkip $conf)))
+    $first = ""; if ($r.Count -gt 0) { $first = $r[0] }
+    return @{ lines = @($r | Where-Object { -not $_.StartsWith("#deps-check ") }); ok = ($first -ceq "#deps-check 0") }
+}
+# deps-check --phase N | --package <eco>:<name>@<version>[,...]: packages on their registries (no tokens)
+function Invoke-DepsCheck {
+    $o = Get-Opts $Rest
+    $u = "usage: deps-check --phase <N>   |   deps-check --package <ecosystem>:<name>@<version>[,...]"
+    if (-not (Test-Path $ConfPath)) { Fail "no config" }
+    $conf = Read-Conf $ConfPath
+    $pkg = Get-OptValue $o "package"
+    if ($pkg -ne "") {
+        if ($pkg -eq "1" -and $o["package"] -is [bool]) { Fail $u }
+        if ((Get-DepsRegistryFlag $conf) -cne "on") { Write-Host "deps-check: skipped (deps.registry=off: no registry is contacted)"; return }
+        if (-not (Test-DepsPy)) { Fail "deps-check needs Python 3" }
+        $r = @(Invoke-DepTool @("deps-package", $Root, $pkg, (Get-DepsSkip $conf)))
+        foreach ($l in $r) { if (-not $l.StartsWith("#deps-check ")) { Write-Host $l } }
+        if ($r.Count -eq 0 -or $r[0] -cne "#deps-check 0") { exit 1 }
+        return
+    }
+    $phase = Get-PhaseArg $o $u
+    if (-not (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$phase") -PathType Container)) { Fail "phase directory not found: .gsd/phases/$phase" }
+    if (-not (Test-DepsOn $conf)) { Write-Host "deps-check: skipped (deps.check=off)"; return }
+    if ((Get-DepsRegistryFlag $conf) -cne "on") { Write-Host "deps-check: skipped (deps.registry=off: no registry is contacted)"; return }
+    if (-not (Test-DepsPy)) { Fail "deps-check needs Python 3" }
+    $r = Invoke-DepsCheckRun $conf $phase
+    foreach ($l in $r.lines) { Write-Host $l }
+    if (-not $r.ok) { exit 1 }
+}
+
 # packages added to the manifests since the phase's base (since HEAD without BASELINE.md) that no
 # plan declares: @{ lines; ok }
 function Invoke-DepsGuard($conf, [string]$phase) {
@@ -2754,6 +2808,7 @@ switch ($Command) {
     "lint-artifacts" { Invoke-LintArtifacts }
     "precheck" { Invoke-Precheck }
     "plan-check" { Invoke-PlanCheck }
+    "deps-check" { Invoke-DepsCheck }
     "lint" { Invoke-Lint }
     "tools" { Invoke-Tools }
     "checkpoint" { Invoke-Checkpoint }
@@ -2771,5 +2826,5 @@ switch ($Command) {
     "sync" { Invoke-Sync }
     "cleanup" { Invoke-Cleanup }
     "claude-run" { Invoke-ClaudeRun }
-    default { Get-Content $PSCommandPath -TotalCount 29 | Select-Object -Skip 1; exit 2 }
+    default { Get-Content $PSCommandPath -TotalCount 30 | Select-Object -Skip 1; exit 2 }
 }

@@ -7,7 +7,7 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a meas
 
 Where we are (2026-12-14): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
 its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Open:
-phase 7b (code hygiene, added 2026-12-14; steps A, B-a and B-c done, next B-b), then an IDE run of acceptance and reviewer (level
+phase 7b (code hygiene, added 2026-12-14; steps A and B done, next C), then an IDE run of acceptance and reviewer (level
 `quality`) that also covers 7b, the hygiene bench (7b) together with bench 2b (`t4`, Gemini runs
 from the IDE), phase 7 and phase 8.
 
@@ -375,15 +375,29 @@ package** (GSD discovery level 1) the planner may write the Dependencies table i
         continuation prompt via `GSD_HYB_DRY_RUN`, unmerged branch, precheck, a file without
         frontmatter); full parity 193/193, then 200/200 with the fixes below. The Gemini path and the worktree merge are checked in the
         IDE run (2.2).
-- [ ] **B-b** `deps-check`: each row of the Dependencies table against its public registry (npm,
+- [x] **B-b** `deps-check`: each row of the Dependencies table against its public registry (npm,
       PyPI, crates.io, Go proxy, Packagist, RubyGems, NuGet, Maven Central, pub.dev, Hex) and
       OSV.dev. Errors: package not found (a name the model invented), deprecated, archived or
       yanked, a known vulnerability in that version. Warnings: last release older than 18 months,
       an old major, registry unreachable (never blocking). Only names and versions are sent.
       Run by `plan-check`, and by `claude-run` right after a Claude researcher (one researcher
       retry on errors). Registry answers in tests from `GSD_HYB_REGISTRY_FILE`.
-- [ ] B-b: WebSearch/WebFetch for the Claude researcher, after one cheap Haiku call shows they
-      work under `claude -p` with the read-only permission mode.
+      - Decided 2026-12-14: a separate key `deps.registry=on|off` (on; offline projects turn off
+        only the network, the manifest guard stays), one automatic `--mode fix` of the Claude
+        researcher on errors (Gemini: a workflow block after research), `deps.registry.skip` for
+        names never sent, and ecosystems with a private registry skipped by themselves.
+      - Also: GitHub sources (`github:owner/repo#tag` in Version) are checked on api.github.com
+        (exists, archived, tag or commit, branch = warning); another git host is not checked. A
+        package the user asked for by name stays in the table: after the one fix the user
+        decides (another package, or `deps.registry.skip`). Answers cached 24 h.
+      - Implemented 2026-12-14: live smoke test on the real registries with well-known packages
+        (all formats as expected; hex.pm unreachable here: reported as a warning); parity
+        scenario 10 (22 steps, fixtures for every registry, OSV, GitHub, private scope, pip
+        index, skip list, `--mode fix` prompt); full parity 222/222.
+- [x] B-b: WebSearch/WebFetch for the Claude researcher: one Haiku `claude -p` call (2026-12-14,
+      `--permission-mode acceptEdits --allowedTools WebFetch WebSearch`, 0.018 USD list price)
+      fetched an npm page and ran a search with no denial; `claude-run` now allows both tools for
+      the researcher only.
 
 **C. Reuse index and duplicates** (medium; likely saves tokens)
 - [ ] `index` command, a Python tool in `runtime/tools/` (as `asset.py`, so one implementation for

@@ -60,6 +60,7 @@ If the user typed `/gsd-hyb <sub>`, run it directly and report, without the wiza
 | `status` | `HYB status` | Role table and billing. |
 | `verify` | `HYB verify` | If patches are missing (e.g. after GSD `/update`), offer `HYB apply`. |
 | `level` | `HYB set quality.level=<economy|balanced|quality>`, then `HYB apply` | Without an argument, show the current level (`HYB status`) and the three levels from setup step 4b; ask which one. Confirm before applying. A level rewrites the role models and plan-check options (engines stay); `custom` keeps the values as they are. |
+| `deps-check` | `HYB deps-check --phase N` or `HYB deps-check --package npm:chalk@5.3.0` | The phase's researched packages (or the ones named) on their public registries and OSV.dev: exists, deprecated or abandoned, known vulnerabilities. No tokens. |
 | `checkpoint` | `HYB checkpoint --phase N` | Plans stopped at a checkpoint and how to resume them. The answer is recorded with `HYB checkpoint --phase N --plan n --answer "<the user's words>"`. |
 | `tools` | `HYB tools` | The project's code tools (linter, type checker, tests, formatter): configured value and what `auto` detects. To change one, follow setup step 3c. |
 | `profile` | see "Choosing profiles" below | Shows the current profiles, proposes new ones from SPEC.md, confirms, then `HYB set`. No `apply` needed: agents read the profiles at run time. |
@@ -167,7 +168,11 @@ Dependencies, in the same message: with `deps.check=on` (default) new packages a
 research and declared by one wave-1 plan (`deps:`); the executor stops and asks before adding any
 other package, and a package added without approval fails the phase's precheck.
 `deps.auto=dev` lets the executor add, without asking, the development tools (Dev = yes) that
-research already listed; it stays `off` unless the user asks. A config without
+research already listed; it stays `off` unless the user asks. `deps.registry=on` (default) checks
+each researched package on its public registry and on OSV.dev (`HYB deps-check`, no tokens; only
+the ecosystem, the name and the version are sent; private registries are skipped); `off` for a
+project that must not reach the network, and `HYB set "deps.registry.skip=@acme/*"` for names
+that must never be sent. A config without
 the key (1.1 and older) runs no dependency checks: on re-apply, offer `HYB set deps.check=on`.
 
 ### 4. Proposal: preset C (default)
@@ -340,7 +345,9 @@ Tell the user:
   the end of each wave. `/gsd-hyb tools` shows what runs.
 - **Dependencies** (code and data plans): new packages come from research and one plan's
   `deps:`; the executor asks you before adding any other, with alternatives (always including
-  "no library"); `plan-check`, `lint` and `precheck` check it without tokens.
+  "no library"); `plan-check`, `lint` and `precheck` check it without tokens, and `deps-check`
+  checks each researched package on its registry and on OSV.dev (made-up, deprecated, abandoned
+  or vulnerable packages are errors before any code is written).
 - **Report:** `/gsd-hyb report` shows cost, quota and first-pass rate per phase, with advice
   (e.g. a cheaper planner after 3 first-pass phases). Optional `report.phase_cost_usd` warns when
   a phase's Claude cost goes above it.

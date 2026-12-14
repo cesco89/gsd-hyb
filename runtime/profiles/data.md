@@ -24,8 +24,17 @@ allowed values, how missing values are handled.
   rejected alternative may be "no library: about N lines"), followed by a
   "Minimal use" note per package: the import and the calls this phase needs, for that version.
 - Never choose a package that is deprecated, archived or abandoned (no release in about 18 months
-  and open security issues), or an old major version without a reason: check its registry page
-  and repository. Prefer what the ecosystem's own documentation recommends.
+  and open security issues), or an old major version without a reason. Prefer what the
+  ecosystem's own documentation recommends. Check each candidate before writing its row (no
+  tokens; several comma-separated): `bash .agents/gsd-hyb/gsd-hyb.sh deps-check --package npm:chalk@5.3.0`
+  (PowerShell: `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/gsd-hyb/gsd-hyb.ps1 deps-check --package ...`):
+  it reads the registry and OSV.dev (exists, latest version, deprecated, known vulnerabilities).
+- A package from GitHub instead of its registry only when it is not published there, or the user
+  asks for it: Version `github:<owner>/<repo>#<tag or commit>`, never a branch. A package the user
+  asked for by name stays in the table even when a check fails: name the problem in Purpose, so
+  the user decides.
+- Asked to fix the Dependencies table from `.gsd/phases/N/DEPS-CHECK.md`: change only the rows it
+  lists (another version or package, and its Minimal use note).
 - Toolchain: when the project has no test runner, linter or formatter configured yet (a new
   project, or a language whose tools gsd-hyb does not detect), add a "Toolchain" section: the
   standard choice for the ecosystem (its packages go in the Dependencies table as dev), its
@@ -44,7 +53,10 @@ allowed values, how missing values are handled.
   code.typecheck, code.format), and its `<verify>` imports every new package. No other plan adds
   packages.
 - Only one well-known package and no RESEARCH.md: write the Dependencies table yourself in
-  `.gsd/phases/N/RESEARCH.md` (same columns). A choice between several packages needs research.
+  `.gsd/phases/N/RESEARCH.md` (same columns), after checking it with `deps-check --package` (see
+  the researcher). A choice between several packages needs research.
+- A plan-check error on a `RESEARCH.md Dependencies:` row (registry check): fix that row (another
+  version or package) and the plan's `deps:`; a package the user asked for by name stays: report it.
 
 ## executor
 
