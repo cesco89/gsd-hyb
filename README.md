@@ -713,6 +713,32 @@ Manifests read (anywhere in the repository): `package.json`, `requirements*.txt`
 package may be written as `group:artifact` or as the artifact alone. A config written by gsd-hyb
 1.1 or older has no `deps.check` key and runs no dependency checks.
 
+### Checkpoints: when an executor stops
+
+An executor stops before its plan is done at a `checkpoint:*` task, at a decision it must not take
+alone (GSD Rule 4, e.g. a package outside `deps:`), or when it is `blocked` (e.g. a missing key).
+gsd-hyb makes the stop and the resume the same on both engines, and keeps them in a file:
+
+1. The executor writes `.gsd/phases/N/<n>-CHECKPOINT.md` (`status: open`): completed tasks with
+   their commits, the current task, what stops it, the options. On Claude, `claude-run` writes it
+   from the reply when the agent did not.
+2. The orchestrator lets the other plans of the wave finish (parallel subagents keep running;
+   with `claude -p` it runs the wave's remaining plans), then runs `checkpoint --phase N` and
+   shows you every open checkpoint.
+3. Your answer is recorded with `checkpoint --phase N --plan <n> --answer "..."`
+   (`status: answered`). If the plan ran in a worktree whose commits are not merged yet, the
+   command refuses and names the branch to merge first.
+4. Each answered plan resumes **one at a time, in the project** (no worktree, so two resumed
+   plans never edit the same manifest in parallel). `claude-run` adds the continuation itself
+   and refuses a plan whose checkpoint has no answer, before spending tokens; a Gemini executor
+   gets `continuation: <file>` in its invocation and does nothing if the file has no answer. The
+   resumed executor does not redo committed tasks.
+5. The plan's SUMMARY makes the checkpoint `resolved`. `precheck` fails while one is unresolved
+   and lists the answers of resolved ones, so the verifier knows the decisions taken. The next
+   wave starts only when every plan of the current one has its SUMMARY.
+
+In a new chat, `checkpoint --phase N` shows what is pending before `/execute N`.
+
 **Report.** `report` reads `.gsd/phases/`, `.gsd-hyb/claude-runs.log` and `.gsd-hyb/usage.log`:
 
 ```
@@ -779,6 +805,7 @@ earlier phases. `handoff` writes it on demand.
 | GSD workflows and agents (patched) | See [How it works](#how-it-works) | Yes |
 | `.gsd-hyb/` | Backups, sync backups, `claude-runs.log`, `usage.log` | No (ignored) |
 | `.gsd/phases/N/PRECHECK.md` | Precheck results | Yes, with the phase (`cleanup` and `claude-run` commit it) |
+| `.gsd/phases/N/<n>-CHECKPOINT.md` | Where a stopped plan stopped, and your answer | Yes, with the phase |
 | `.gsd/phases/N/BASELINE.md` | The phase's base commit and the linter problems before it (code tools, dependency guard) | Yes, with the phase |
 | `.gsd/HANDOFF.md` | Handoff for the next chat | No (ignored; regenerated) |
 | `.gsd/checks/` | Your project checks and `banned.txt` | Yes |
@@ -819,6 +846,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `precheck --phase N [--timeout S]` | Run the phase's verify commands, profile checks and `.gsd/checks/` scripts; write `PRECHECK.md` |
 | `lint [--phase N] [file...]` | The project's linter and type checker on the files (default: the files changed since the phase's base, or since HEAD); with `--phase`, only problems new since the phase started, and packages added to a manifest without a plan's `deps:`; exit 1 on problems |
 | `tools` | The code tools: configured value and what `auto` detects |
+| `checkpoint --phase N [--plan n --answer "..."]` | List the phase's plans stopped at a checkpoint, or record the user's answer to one (refused while its commits sit on an unmerged branch) |
 | `asset --from F --to P [--size WxH] [--fit cover\|contain] [--format png\|jpg\|webp]` | Place a generated image in the project at its size and format (Python with Pillow) |
 | `plan-check --phase N` | Check the phase's plans before `/execute` (frontmatter, `<verify>` is valid bash, `<done>`, same-wave file conflicts, roadmap profile, `deps:`); write `PLAN-CHECK.md`; exit 1 on errors. The last line says whether the planner may fix them once |
 | `report [--phase N]` | Cost, quota and verification per phase, then advice |

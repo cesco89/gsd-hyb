@@ -59,7 +59,8 @@ parity scenario; show the plan of each step and wait for approval before startin
   only new lint problems fail.
 - **B.** Dependencies decided in research and planning: `deps:` in one wave-1 plan, a package
   outside it becomes a Rule 4 checkpoint with alternatives, and a script diffs the manifests.
-  B-a done; B-b = `deps-check` against the public registries and OSV.dev.
+  B-a done; B-c = checkpoint and resume on both engines (CHECKPOINT.md, `checkpoint --answer`);
+  B-b = `deps-check` against the public registries and OSV.dev.
 - **C.** `index` (Python tool in `runtime/tools/`): `.gsd/CODE_INDEX.md`, `<reuse>` per task,
   duplicate and long-function warnings in PRECHECK.
 - **D.** `/refactor N` (`refactor=off|manual|auto`, `auto` only at `quality`): green baseline,
@@ -67,7 +68,8 @@ parity scenario; show the plan of each step and wait for approval before startin
 
 Step A is done (2026-12-14; parity 158/158). Step B-a is done (2026-12-14; parity 171/171):
 role rules, `deps:`, plan-check rules and the manifest guard (`runtime/tools/deptools.py`, key
-`deps.check`). Next: step B-b (`deps-check`: registries and OSV.dev, offline fixtures via
+`deps.check`). Step B-c is done (2026-12-14; parity 193/193): checkpoints resume the same way on
+both engines (`checkpoint` subcommand, `<n>-CHECKPOINT.md`). Next: step B-b (`deps-check`: registries and OSV.dev, offline fixtures via
 `GSD_HYB_REGISTRY_FILE`; ask about quota before the one Haiku call that checks WebSearch/WebFetch
 for the Claude researcher). gsd-hyb never installs or chooses tools.
 

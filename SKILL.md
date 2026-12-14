@@ -60,6 +60,7 @@ If the user typed `/gsd-hyb <sub>`, run it directly and report, without the wiza
 | `status` | `HYB status` | Role table and billing. |
 | `verify` | `HYB verify` | If patches are missing (e.g. after GSD `/update`), offer `HYB apply`. |
 | `level` | `HYB set quality.level=<economy|balanced|quality>`, then `HYB apply` | Without an argument, show the current level (`HYB status`) and the three levels from setup step 4b; ask which one. Confirm before applying. A level rewrites the role models and plan-check options (engines stay); `custom` keeps the values as they are. |
+| `checkpoint` | `HYB checkpoint --phase N` | Plans stopped at a checkpoint and how to resume them. The answer is recorded with `HYB checkpoint --phase N --plan n --answer "<the user's words>"`. |
 | `tools` | `HYB tools` | The project's code tools (linter, type checker, tests, formatter): configured value and what `auto` detects. To change one, follow setup step 3c. |
 | `profile` | see "Choosing profiles" below | Shows the current profiles, proposes new ones from SPEC.md, confirms, then `HYB set`. No `apply` needed: agents read the profiles at run time. |
 | `report` | `HYB report` | Per phase: profiles, plans, gap-closure plans, verification, first pass, Claude runs and cost (list price), escalations, Gemini quota used. Then advice lines. Show the table as is. For each advice line ask whether to apply it; apply only the confirmed ones with `HYB set ...` then `HYB apply`. Never change the config on your own. |

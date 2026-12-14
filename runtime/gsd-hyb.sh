@@ -9,6 +9,7 @@
 #   gsd-hyb.sh plan-check --phase <N>             check a phase's plans before /execute (no tokens)
 #   gsd-hyb.sh lint [--phase <N>] [file...]       linter, type checker and dependency guard on these files
 #   gsd-hyb.sh tools                              the project's code tools: configured and detected
+#   gsd-hyb.sh checkpoint --phase <N> [--plan <n> --answer "<text>"]   list or answer stopped plans
 #   gsd-hyb.sh asset --from <img> --to <path> [--size WxH] [--fit cover|contain]   place a generated image
 #   gsd-hyb.sh report [--phase <N>]               cost, quota, verification per phase, and advice
 #   gsd-hyb.sh handoff                            write .gsd/HANDOFF.md for the next chat
@@ -917,6 +918,21 @@ cmd_claude_run() {
   local profs
   profs="$(run_profiles "$role" "$phase" "$plan")" || { echo "status: error"; echo "error: $profs"; exit 1; }
   [ -n "$dbg" ] || dbg=".gsd/DEBUG.md"
+  # a plan stopped at a checkpoint: refused until the user's answer is recorded, then continued
+  local cpid="" cprel="" cpf="" cont=""
+  if [ "$role" = executor ]; then
+    cpid="$(plan_id "$plan")"; cprel=".gsd/phases/$phase/$cpid-CHECKPOINT.md"; cpf="$ROOT/$cprel"
+    cp_refresh "$phase"
+    if [ -f "$cpf" ]; then
+      case "$(cp_status "$cpf")" in
+        open) echo "status: checkpoint"; echo "checkpoint: $cprel"
+              echo "error: plan $cpid stopped at a checkpoint that has no answer yet (no tokens used): show $cprel to the user, then run checkpoint --phase $phase --plan $cpid --answer \"<the user's answer>\" and run this command again"
+              exit 1 ;;
+        answered) cont="
+continuation: $cprel   (the user answered this plan's checkpoint: see GSD-HYB checkpoints in your agent definition)" ;;
+      esac
+    fi
+  fi
   if [ "$role" = reviewer ] && [ "$(get_c reviewer)" != all ]; then
     local want p hit=""
     want="$(get_c reviewer | tr ',' ' ')"
@@ -935,6 +951,7 @@ cmd_claude_run() {
   prompt="$(cat "$out"; printf x)"; prompt="${prompt%x}"
   prompt="${prompt//"{{PHASE}}"/$phase}"; prompt="${prompt//"{{PLAN}}"/$plan}"
   prompt="${prompt//"{{MODE}}"/$mode}"; prompt="${prompt//"{{DEBUG_STATE}}"/$dbg}"
+  prompt="${prompt//"{{CONTINUATION}}"/$cont}"
   printf '%s' "$prompt" > "$pf"; : > "$out"
   if [ -n "${GSD_HYB_DRY_RUN:-}" ]; then
     echo "gsd-hyb > dry run role=$role model=$model effort=$effort permission=$perm profile=$(printf '%s' "$profs" | tr ' ' ',')"
@@ -1007,6 +1024,13 @@ EOF
     echo "status: error"
     echo "error: Claude finished but its reply has no Return Contract (status: line); check the files it was asked to write"
     exit 1
+  fi
+  # the executor stopped: its checkpoint file is the record the next run continues from
+  if [ "$role" = executor ] && [ -n "$phase" ]; then
+    if in_list "$st" "checkpoint blocked needs_input"; then
+      if [ ! -f "$cpf" ] || [ "$(cp_status "$cpf")" != open ]; then cp_write "$cpf" "$phase" "$cpid" "$st" "$result"; fi
+      echo "gsd-hyb > checkpoint: $cprel (open): show it to the user, then run checkpoint --phase $phase --plan $cpid --answer \"<the user's answer>\""
+    else cp_refresh "$phase"; fi
   fi
   # GSD's own commit steps (e.g. /plan step 9) are done here, so they cannot be skipped
   if [ -n "$phase" ] && ! in_list "$st" "error blocked needs_input checkpoint"; then
@@ -1084,6 +1108,7 @@ cmd_lint_artifacts() {
   code_format "$phase"
   local rc=0
   deps_guard "$phase" || rc=1
+  cp_sync "$phase"; cp_refresh "$phase"; cp_note "$phase"
   lint_phase "$phase" || rc=1
   [ $rc -eq 0 ] || exit 1
 }
@@ -1418,6 +1443,7 @@ EOF
   # --- the project's own test suite, linter and type checker (code and data plans)
   precheck_code "$phase"
   precheck_deps "$phase"
+  precheck_checkpoints "$phase"
   # --- project checks, then the phase's acceptance checks (written by the acceptance role)
   run_scripts() {  # run_scripts <dir relative to the root>: run its .sh, .py and .ps1 scripts; sets n
     local rdir="$1"
@@ -1867,6 +1893,162 @@ cmd_tools() {
   done
 }
 
+# ---- checkpoints: an executor that stops before its plan is done (checkpoint or blocked) writes
+# .gsd/phases/N/<n>-CHECKPOINT.md (status: open). "checkpoint --answer" records the user's answer
+# (status: answered); the next run of that plan continues from it (claude-run adds the
+# continuation line itself; Gemini gets it in the invocation); the plan's SUMMARY makes it resolved.
+
+# plan_id <plan path or id>: "2" for .gsd/phases/1/2-PLAN.md
+plan_id() { local b="${1//\\//}"; b="${b##*/}"; printf '%s' "${b%-PLAN.md}"; }
+# fm_set <file> <key> <value>: set a frontmatter key (added before the closing --- when missing;
+# a frontmatter is added when the file has none). Line endings become LF.
+fm_set() {
+  local tmp; tmp="$(mktemp)"
+  LC_ALL=C awk -v K="$2" -v V="$3" -v BOM="$BOM" '{ if (NR == 1 && index($0, BOM) == 1) $0 = substr($0, 4); sub(/\r$/, "") }
+    NR == 1 { if ($0 == "---") { fm = 1; print; next } print "---"; print K ": " V; print "---"; print "" }
+    fm && $0 == "---" { if (!done) print K ": " V; fm = 0; print; next }
+    fm && index($0, K ":") == 1 { print K ": " V; done = 1; next }
+    { print }
+    END { if (NR == 0) { print "---"; print K ": " V; print "---"; print "" } }' "$1" > "$tmp" && cat "$tmp" > "$1"
+  rm -f "$tmp"
+}
+# cp_status <file>: open | answered | resolved (open when the file does not say)
+cp_status() { local s; s="$(front_value "$1" status)"; case "$s" in answered|resolved) printf '%s' "$s" ;; *) printf open ;; esac; }
+# cp_refresh <phase>: a checkpoint whose plan has its SUMMARY is resolved
+cp_refresh() {
+  local f d="$ROOT/.gsd/phases/$1"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    [ -f "$d/${f%-CHECKPOINT.md}-SUMMARY.md" ] && [ "$(cp_status "$d/$f")" != resolved ] && fm_set "$d/$f" status resolved
+  done <<EOF
+$(phase_files "$1" '-CHECKPOINT\.md$')
+EOF
+  return 0
+}
+# cp_sync <phase>: copy checkpoint files written in a subagent worktree that the project lacks or
+# has an older copy of
+cp_sync() {
+  local p b h f rel
+  while IFS="$(printf '\t')" read -r p b h; do
+    [ -n "$p" ] && [ -d "$p/.gsd/phases/$1" ] || continue
+    for f in "$p/.gsd/phases/$1/"*-CHECKPOINT.md; do
+      [ -f "$f" ] || continue
+      rel=".gsd/phases/$1/${f##*/}"
+      if [ ! -f "$ROOT/$rel" ] || [ "$f" -nt "$ROOT/$rel" ]; then cp -p "$f" "$ROOT/$rel"; echo "checkpoint: $rel copied from worktree $b"; fi
+    done
+  done <<EOF
+$(worktrees)
+EOF
+  return 0
+}
+# cp_answer_line <file>: the first line of the answer, empty when there is none
+cp_answer_line() { LC_ALL=C awk '{ sub(/\r$/, "") } f && /^## / { exit } f && NF { print; exit } $0 == "## Answer" { f = 1 }' "$1"; }
+# cp_next <phase> <id>: how to resume a plan whose checkpoint is answered
+cp_next() {
+  if [ "$(get_c executor.engine)" = claude ]; then
+    printf 'resume plan %s alone: run claude-run --role executor --phase %s --plan .gsd/phases/%s/%s-PLAN.md (the same command as before; it continues from the checkpoint)' "$2" "$1" "$1" "$2"
+  else
+    printf 'resume plan %s alone, in the project (workspace mode inherit): invoke gsd-executor with its usual invocation plus the line `continuation: .gsd/phases/%s/%s-CHECKPOINT.md`' "$2" "$1" "$2"
+  fi
+}
+# cp_write <file> <phase> <id> <status> <reply>: the checkpoint file, from claude-run's reply
+cp_write() {
+  local ty c
+  ty="$(printf '%s\n' "$5" | sed -n 's/^[[:space:]]*\*\*Type:\*\*[[:space:]]*\([A-Za-z_:-]*\).*/\1/p' | head -n 1)"; [ -n "$ty" ] || ty="$4"
+  c="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)"
+  { printf -- '---\nphase: %s\nplan: %s\nstatus: open\ntype: %s\ncommit: %s\ncreated: %s\nwritten_by: gsd-hyb claude-run\n---\n\n' "$2" "$3" "$ty" "$c" "$(now_iso)"
+    printf '%s\n' "$5" | tr -d '\r'; } > "$1"
+}
+# cp_note <phase>: one line at the end of a wave when plans are stopped at a checkpoint
+cp_note() {
+  local f no=0 na=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$(cp_status "$ROOT/.gsd/phases/$1/$f")" in open) no=$((no + 1)) ;; answered) na=$((na + 1)) ;; esac
+  done <<EOF
+$(phase_files "$1" '-CHECKPOINT\.md$')
+EOF
+  [ $((no + na)) -gt 0 ] && echo "checkpoints: $no open, $na answered: run checkpoint --phase $1 before the next wave"
+  return 0
+}
+
+# checkpoint --phase N [--plan <n> --answer "<text>"]: list the phase's stopped plans, or record
+# the user's answer to one of them
+cmd_checkpoint() {
+  local u='usage: checkpoint --phase <N> [--plan <n> --answer "<the user'"'"'s answer>"]' phase="" plan="" answer="" has_a=0 d f id st rel c br ty no=0 na=0 nr=0 lines="" tmp
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --phase|--plan|--answer)
+        { [ $# -gt 1 ] && [ "${2#--}" = "$2" ] && [ -n "$2" ]; } || fail "$u"
+        case "$1" in --phase) phase="$2" ;; --plan) plan="$2" ;; *) answer="$2"; has_a=1 ;; esac
+        shift 2 ;;
+      *) fail "$u" ;;
+    esac
+  done
+  printf '%s' "$phase" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || fail "$u"
+  { [ -n "$plan" ] && [ $has_a -eq 1 ]; } || { [ -z "$plan" ] && [ $has_a -eq 0 ]; } || fail "$u"
+  [ -f "$CONF" ] || fail "no config"
+  d="$ROOT/.gsd/phases/$phase"; [ -d "$d" ] || fail "phase directory not found: .gsd/phases/$phase"
+  cp_sync "$phase"; cp_refresh "$phase"
+  if [ -n "$plan" ]; then
+    id="$(plan_id "$plan")"; printf '%s' "$id" | grep -Eq '^[A-Za-z0-9._-]+$' || fail "$u"
+    rel=".gsd/phases/$phase/$id-CHECKPOINT.md"; f="$ROOT/$rel"
+    [ -f "$f" ] || fail "no checkpoint for plan $id: $rel does not exist"
+    [ "$(cp_status "$f")" = resolved ] && fail "the checkpoint of plan $id is resolved (the plan has its SUMMARY): nothing to answer"
+    c="$(front_value "$f" commit)"
+    if [ -n "$c" ] && git -C "$ROOT" rev-parse -q --verify "$c^{commit}" >/dev/null 2>&1; then
+      if ! git -C "$ROOT" merge-base --is-ancestor "$c" HEAD >/dev/null 2>&1; then
+        br="$(git -C "$ROOT" branch --format='%(refname:short)' --contains "$c" 2>/dev/null | tr -d '\r' | head -n 1)"
+        fail "the completed tasks of plan $id (commit $c) are not in HEAD${br:+: they are on branch $br}. Merge them first (git merge --no-edit ${br:-<branch>}), then run this again"
+      fi
+    elif [ -n "$c" ]; then echo "WARNING: commit $c of plan $id is not in this repository: the resumed executor checks git log itself"; fi
+    fm_set "$f" status answered; fm_set "$f" answered "$(now_iso)"
+    tmp="$(mktemp)"
+    LC_ALL=C awk '$0 == "## Answer" { exit } { print }' "$f" | awk '{ L[++n] = $0 } END { while (n > 0 && L[n] == "") n--; for (i = 1; i <= n; i++) print L[i] }' > "$tmp"
+    { cat "$tmp"; printf '\n## Answer\n\n%s\n' "$(printf '%s' "$answer" | tr -d '\r')"; } > "$f"; rm -f "$tmp"
+    echo "checkpoint: answer recorded -> $rel"
+    echo "next: $(cp_next "$phase" "$id")"
+    return 0
+  fi
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    id="${f%-CHECKPOINT.md}"; rel=".gsd/phases/$phase/$f"; ty="$(front_value "$d/$f" type)"
+    case "$(cp_status "$d/$f")" in
+      open) no=$((no + 1)); lines="$lines  open: $rel (${ty:-checkpoint}): show it to the user, then checkpoint --phase $phase --plan $id --answer \"<the user's answer>\"
+" ;;
+      answered) na=$((na + 1)); lines="$lines  answered: $rel: $(cp_next "$phase" "$id")
+" ;;
+      *) nr=$((nr + 1)) ;;
+    esac
+  done <<EOF
+$(phase_files "$phase" '-CHECKPOINT\.md$')
+EOF
+  echo "checkpoints: phase $phase: $no open, $na answered, $nr resolved"
+  printf '%s' "$lines"
+  [ $((no + na)) -eq 0 ] || echo "next: answer every open one, then resume each answered plan one at a time, in the project; the next wave starts when every plan of this one has its SUMMARY"
+}
+
+# precheck_checkpoints <phase>: the "Checkpoints" section of PRECHECK.md (inside precheck_run)
+precheck_checkpoints() {
+  local f d="$ROOT/.gsd/phases/$1" st ty a
+  cp_refresh "$1"
+  [ -n "$(phase_files "$1" '-CHECKPOINT\.md$')" ] || return 0
+  printf '## Checkpoints\n\nPlans that stopped for the user. An unresolved one has not finished; the answers of resolved ones\nare decisions the work must respect.\n\n' >> "$body"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    st="$(cp_status "$d/$f")"; ty="$(front_value "$d/$f" type)"; ty="${ty:-checkpoint}"
+    if [ "$st" = resolved ]; then
+      a="$(cp_answer_line "$d/$f")"
+      printf '### %s: RESOLVED (%s)\n\nAnswer: %s\n\n' "$f" "$ty" "${a:-none recorded}" >> "$body"
+    else
+      nf=$((nf + 1)); add_fail "FAIL checkpoint $f ($st)"
+      printf '### %s: FAIL (%s, %s: the plan has not finished)\n\n' "$f" "$st" "$ty" >> "$body"
+    fi
+  done <<EOF
+$(phase_files "$1" '-CHECKPOINT\.md$')
+EOF
+}
+
 # ---- dependencies (code and data profiles): new packages are chosen in research (the
 # Dependencies table of RESEARCH.md) and declared by one wave-1 plan (deps: in its frontmatter).
 # deps.check=on checks that contract; tools/deptools.py reads the manifests (git is read-only).
@@ -2290,6 +2472,7 @@ case "$CMD" in
   plan-check) cmd_plan_check "$@" ;;
   lint) cmd_lint "$@" || exit 1 ;;
   tools) cmd_tools ;;
+  checkpoint) cmd_checkpoint "$@" ;;
   asset) cmd_asset "$@" || exit $? ;;
   report) cmd_report "$@" ;;
   handoff) cmd_handoff "$@" ;;
@@ -2304,5 +2487,5 @@ case "$CMD" in
   sync) cmd_sync ;;
   cleanup) cmd_cleanup "$@" ;;
   claude-run) cmd_claude_run "$@" ;;
-  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

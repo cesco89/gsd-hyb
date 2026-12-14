@@ -71,6 +71,7 @@ model|.agents/agents/gsd-debugger.md|debugger
 block|.agents/agents/gsd-researcher.md|# System Prompt|profile|profile.md|researcher||
 block|.agents/agents/gsd-planner.md|# System Prompt|profile|profile.md|planner||
 block|.agents/agents/gsd-executor.md|# System Prompt|profile|profile.md|executor||
+block|.agents/agents/gsd-executor.md|# System Prompt|checkpoint|checkpoint-agent.md|||
 block|.agents/agents/gsd-verifier.md|# System Prompt|profile|profile.md|verifier||
 block|.agents/agents/gsd-verifier.md|# System Prompt|precheck|precheck.md|||
 block|.agents/agents/gsd-debugger.md|# System Prompt|profile|profile.md|debugger||

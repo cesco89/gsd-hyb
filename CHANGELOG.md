@@ -44,6 +44,16 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
     declares (a FAIL in precheck). Reads npm, Python (requirements, pyproject, Pipfile), Go, Rust,
     PHP, Ruby, Dart, Elixir, .NET, Maven, Gradle, SwiftPM, vcpkg and Conan manifests.
   - `BASELINE.md` is now written with `deps.check=on` even when the code tools are off.
+- **Checkpoints that resume the same way on both engines.** An executor that stops (a checkpoint
+  task, a Rule 4 decision, `blocked`) writes `.gsd/phases/N/<n>-CHECKPOINT.md`; new subcommand
+  `checkpoint --phase N [--plan n --answer "..."]` lists them and records the user's answer
+  (refused while the plan's commits are on an unmerged worktree branch). `claude-run --role
+  executor` refuses a plan with an unanswered checkpoint before spending tokens and continues an
+  answered one (before, a stopped Claude executor restarted the plan without the answer); a
+  Gemini executor gets `continuation: <file>` and an agent block for it. Other plans of the wave
+  finish first; resumed plans run one at a time in the project. `precheck` fails on an
+  unresolved checkpoint and lists the answers of resolved ones; `lint-artifacts` notes pending
+  ones; `/resume` checks them.
 - Clean-code rules in the `code` and `data` profiles: only what the task needs, plain code, reuse
   before extracting, no rule suppression without a reason; the reviewer looks for dead code and
   needless abstractions.

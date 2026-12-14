@@ -9,6 +9,7 @@ Run from the project root:
   gsd-hyb.ps1 plan-check --phase <N>             check a phase's plans before /execute (no tokens)
   gsd-hyb.ps1 lint [--phase <N>] [file...]       linter, type checker and dependency guard on these files
   gsd-hyb.ps1 tools                              the project's code tools: configured and detected
+  gsd-hyb.ps1 checkpoint --phase <N> [--plan <n> --answer "<text>"]   list or answer stopped plans
   gsd-hyb.ps1 asset --from <img> --to <path> [--size WxH] [--fit cover|contain]   place a generated image
   gsd-hyb.ps1 report [--phase <N>]           cost, quota, verification per phase, and advice
   gsd-hyb.ps1 handoff                        write .gsd/HANDOFF.md for the next chat
@@ -253,6 +254,9 @@ function Invoke-LintArtifacts {
     foreach ($l in @(Invoke-CodeFormat $conf $phase)) { Write-Host $l }
     $g = Invoke-DepsGuard $conf $phase
     foreach ($l in $g.lines) { Write-Host $l }
+    foreach ($l in @(Sync-Checkpoints $phase)) { Write-Host $l }
+    Update-Checkpoints $phase
+    foreach ($l in @(Get-CpNote $phase)) { Write-Host $l }
     $r = Get-LintReport $conf $phase
     foreach ($l in $r.lines) { Write-Host $l }
     if ($r.problems -gt 0 -or -not $g.ok) { exit 1 }
@@ -1252,6 +1256,21 @@ function Invoke-ClaudeRun {
     if ($profs.error -ne "") { Write-Host "status: error"; Write-Host "error: $($profs.error)"; exit 1 }
     $profList = ($profs.list -join ",")
     if ($dbg -eq "") { $dbg = ".gsd/DEBUG.md" }
+    # a plan stopped at a checkpoint: refused until the user's answer is recorded, then continued
+    $cpid = ""; $cprel = ""; $cpf = ""; $cont = ""
+    if ($role -eq "executor") {
+        $cpid = Get-PlanId $plan; $cprel = ".gsd/phases/$phase/$cpid-CHECKPOINT.md"; $cpf = Join-Path $Root $cprel
+        Update-Checkpoints $phase
+        if (Test-Path -LiteralPath $cpf -PathType Leaf) {
+            $cst = Get-CpStatus $cpf
+            if ($cst -ceq "open") {
+                Write-Host "status: checkpoint"; Write-Host "checkpoint: $cprel"
+                Write-Host "error: plan $cpid stopped at a checkpoint that has no answer yet (no tokens used): show $cprel to the user, then run checkpoint --phase $phase --plan $cpid --answer `"<the user's answer>`" and run this command again"
+                exit 1
+            }
+            if ($cst -ceq "answered") { $cont = "`ncontinuation: $cprel   (the user answered this plan's checkpoint: see GSD-HYB checkpoints in your agent definition)" }
+        }
+    }
     if ($role -eq "reviewer" -and (Get-C $conf "reviewer") -cne "all") {
         $want = @((Get-C $conf "reviewer") -split ',')
         if (@($profs.list | Where-Object { $want -ccontains $_ }).Count -eq 0) {
@@ -1260,7 +1279,7 @@ function Invoke-ClaudeRun {
         }
     }
 
-    $vars = @{ PHASE = $phase; PLAN = $plan; MODE = $mode; DEBUG_STATE = $dbg }
+    $vars = @{ PHASE = $phase; PLAN = $plan; MODE = $mode; DEBUG_STATE = $dbg; CONTINUATION = $cont }
     if ($ExtraRoles -ccontains $role) { $prompt = Read-Text (Join-Path $RuntimeDir "prompts/$role.md") }
     else { $prompt = (Read-Text (Join-Path $RuntimeDir "prompts/_common.md")) + (Read-Text (Join-Path $RuntimeDir "prompts/$role.md")) }
     $prompt += Get-ProfilePrompt $conf $role $profs.list
@@ -1360,8 +1379,15 @@ function Invoke-ClaudeRun {
         Write-Host "error: Claude finished but its reply has no Return Contract (status: line); check the files it was asked to write"
         exit 1
     }
-    # GSD's own commit steps (e.g. /plan step 9) are done here, so they cannot be skipped
     $st = $m[$m.Count - 1].Groups[1].Value.ToLower()
+    # the executor stopped: its checkpoint file is the record the next run continues from
+    if ($role -eq "executor" -and $phase -ne "") {
+        if (@("checkpoint", "blocked", "needs_input") -contains $st) {
+            if (-not (Test-Path -LiteralPath $cpf -PathType Leaf) -or (Get-CpStatus $cpf) -cne "open") { Write-CpFile $cpf $phase $cpid $st $result }
+            Write-Host "gsd-hyb > checkpoint: $cprel (open): show it to the user, then run checkpoint --phase $phase --plan $cpid --answer `"<the user's answer>`""
+        } else { Update-Checkpoints $phase }
+    }
+    # GSD's own commit steps (e.g. /plan step 9) are done here, so they cannot be skipped
     if ($phase -ne "" -and @("error", "blocked", "needs_input", "checkpoint") -notcontains $st) {
         # messages and paths as in GSD's own workflows (research-phase step 5, plan step 9, verify)
         $paths = @(".gsd/phases/$phase")
@@ -1865,6 +1891,23 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
             elseif ($s0 -ceq "#deps pass") { $st.p++ } else { $st.s++ }
         }
     }
+    # --- plans stopped at a checkpoint
+    Update-Checkpoints $phase
+    $cps = (Get-PhaseFiles $phase '-CHECKPOINT\.md$')
+    if ($cps.Count -gt 0) {
+        [void]$body.Append("## Checkpoints$nl${nl}Plans that stopped for the user. An unresolved one has not finished; the answers of resolved ones${nl}are decisions the work must respect.$nl$nl")
+        foreach ($f in $cps) {
+            $cpp = Join-Path $dir $f
+            $cst = Get-CpStatus $cpp; $cty = Get-FrontValue $cpp "type"; if ($cty -eq "") { $cty = "checkpoint" }
+            if ($cst -ceq "resolved") {
+                $ca = Get-CpAnswerLine $cpp; if ($ca -eq "") { $ca = "none recorded" }
+                [void]$body.Append("### ${f}: RESOLVED ($cty)$nl${nl}Answer: $ca$nl$nl")
+            } else {
+                $st.f++; $script:fails += "  - FAIL checkpoint $f ($cst)"
+                [void]$body.Append("### ${f}: FAIL ($cst, ${cty}: the plan has not finished)$nl$nl")
+            }
+        }
+    }
 
     # --- project checks, then the phase's acceptance checks (written by the acceptance role)
     foreach ($rdir in @(".gsd/checks", ".gsd/phases/$phase/checks")) {
@@ -2289,6 +2332,165 @@ function Invoke-LintCode($conf, [string]$phase, $given) {
     return (-not $bad)
 }
 
+# ---- checkpoints: an executor that stops before its plan is done (checkpoint or blocked) writes
+# .gsd/phases/N/<n>-CHECKPOINT.md (status: open). "checkpoint --answer" records the user's answer
+# (status: answered); the next run of that plan continues from it (claude-run adds the
+# continuation line itself; Gemini gets it in the invocation); the plan's SUMMARY makes it resolved.
+
+# "2" for .gsd/phases/1/2-PLAN.md
+function Get-PlanId([string]$p) {
+    $b = $p.Replace("\", "/"); $b = $b.Substring($b.LastIndexOf("/") + 1)
+    if ($b.EndsWith("-PLAN.md", [StringComparison]::Ordinal)) { $b = $b.Substring(0, $b.Length - 8) }
+    return $b
+}
+# set a frontmatter key (added before the closing --- when missing; a frontmatter is added when the
+# file has none). Line endings become LF.
+function Set-FrontValue([string]$path, [string]$k, [string]$v) {
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($l in @(Get-Lines $path)) { $lines.Add($l) }
+    if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq "") { $lines.RemoveAt($lines.Count - 1) }
+    $out = New-Object System.Collections.Generic.List[string]
+    if ($lines.Count -eq 0 -or $lines[0] -cne "---") {
+        $out.Add("---"); $out.Add("${k}: $v"); $out.Add("---"); $out.Add("")
+        foreach ($l in $lines) { $out.Add($l) }
+    } else {
+        $fm = $true; $done = $false; $out.Add("---")
+        for ($i = 1; $i -lt $lines.Count; $i++) {
+            $l = $lines[$i]
+            if ($fm -and $l -ceq "---") { if (-not $done) { $out.Add("${k}: $v") }; $fm = $false; $out.Add($l); continue }
+            if ($fm -and $l.StartsWith("${k}:", [StringComparison]::Ordinal)) { $out.Add("${k}: $v"); $done = $true; continue }
+            $out.Add($l)
+        }
+    }
+    Write-Text $path (($out -join "`n") + "`n")
+}
+# open | answered | resolved (open when the file does not say)
+function Get-CpStatus([string]$path) {
+    $s = Get-FrontValue $path "status"
+    if ($s -ceq "answered" -or $s -ceq "resolved") { return $s }
+    return "open"
+}
+# a checkpoint whose plan has its SUMMARY is resolved
+function Update-Checkpoints([string]$phase) {
+    $d = Join-Path $Root ".gsd/phases/$phase"
+    foreach ($f in (Get-PhaseFiles $phase '-CHECKPOINT\.md$')) {
+        $sum = Join-Path $d ($f.Substring(0, $f.Length - 14) + "-SUMMARY.md")
+        if ((Test-Path -LiteralPath $sum -PathType Leaf) -and (Get-CpStatus (Join-Path $d $f)) -cne "resolved") { Set-FrontValue (Join-Path $d $f) "status" "resolved" }
+    }
+}
+# copy checkpoint files written in a subagent worktree that the project lacks or has an older copy of
+function Sync-Checkpoints([string]$phase) {
+    $out = @()
+    foreach ($wt in @(Get-Worktrees)) {
+        $wd = Join-Path $wt.path ".gsd/phases/$phase"
+        if (-not (Test-Path -LiteralPath $wd -PathType Container)) { continue }
+        foreach ($fi in @(Get-ChildItem -LiteralPath $wd -File | Where-Object { $_.Name -clike "*-CHECKPOINT.md" })) {
+            $rel = ".gsd/phases/$phase/$($fi.Name)"; $dst = Join-Path $Root $rel
+            if (-not (Test-Path -LiteralPath $dst -PathType Leaf) -or $fi.LastWriteTimeUtc -gt (Get-Item -LiteralPath $dst).LastWriteTimeUtc) {
+                Copy-Item -LiteralPath $fi.FullName -Destination $dst -Force
+                $out += "checkpoint: $rel copied from worktree $($wt.branch)"
+            }
+        }
+    }
+    return $out
+}
+# the first line of the answer, "" when there is none
+function Get-CpAnswerLine([string]$path) {
+    $f = $false
+    foreach ($l in @(Get-Lines $path)) {
+        $l = $l.TrimEnd("`r")
+        if ($f -and $l.StartsWith("## ", [StringComparison]::Ordinal)) { return "" }
+        if ($f -and $l.Trim() -ne "") { return $l }
+        if ($l -ceq "## Answer") { $f = $true }
+    }
+    return ""
+}
+# how to resume a plan whose checkpoint is answered
+function Get-CpNext($conf, [string]$phase, [string]$id) {
+    if ((Get-C $conf "executor.engine") -ceq "claude") {
+        return "resume plan $id alone: run claude-run --role executor --phase $phase --plan .gsd/phases/$phase/$id-PLAN.md (the same command as before; it continues from the checkpoint)"
+    }
+    return "resume plan $id alone, in the project (workspace mode inherit): invoke gsd-executor with its usual invocation plus the line ``continuation: .gsd/phases/$phase/$id-CHECKPOINT.md``"
+}
+# the checkpoint file, from claude-run's reply
+function Write-CpFile([string]$path, [string]$phase, [string]$id, [string]$st, [string]$reply) {
+    $ty = $st
+    $mt = [regex]::Match($reply, '(?m)^[ \t]*\*\*Type:\*\*[ \t]*([A-Za-z_:-]*)')
+    if ($mt.Success -and $mt.Groups[1].Value -ne "") { $ty = $mt.Groups[1].Value }
+    $h = @(Get-GitLines $Root @("rev-parse", "--short", "HEAD")); $c = ""; if ($h.Count -gt 0) { $c = $h[0] }
+    $nl = "`n"
+    Write-Text $path ("---${nl}phase: $phase${nl}plan: $id${nl}status: open${nl}type: $ty${nl}commit: $c${nl}created: $(Get-NowIso)${nl}written_by: gsd-hyb claude-run${nl}---$nl$nl" + ($reply -replace "`r", "") + $nl)
+}
+# one line at the end of a wave when plans are stopped at a checkpoint
+function Get-CpNote([string]$phase) {
+    $no = 0; $na = 0
+    foreach ($f in (Get-PhaseFiles $phase '-CHECKPOINT\.md$')) {
+        $s = Get-CpStatus (Join-Path $Root ".gsd/phases/$phase/$f")
+        if ($s -ceq "open") { $no++ } elseif ($s -ceq "answered") { $na++ }
+    }
+    if ($no + $na -gt 0) { return @("checkpoints: $no open, $na answered: run checkpoint --phase $phase before the next wave") }
+    return @()
+}
+
+# checkpoint --phase N [--plan <n> --answer "<text>"]: list the phase's stopped plans, or record
+# the user's answer to one of them
+function Invoke-Checkpoint {
+    $u = "usage: checkpoint --phase <N> [--plan <n> --answer `"<the user's answer>`"]"
+    $o = Get-Opts $Rest
+    $extra = @($o.Keys | Where-Object { @("_", "phase", "plan", "answer") -notcontains $_ })
+    if ($extra.Count -gt 0 -or $o["_"].Count -gt 0) { Fail $u }
+    foreach ($k in @("phase", "plan", "answer")) { if ($o.ContainsKey($k) -and ($o[$k] -is [bool] -or [string]$o[$k] -eq "")) { Fail $u } }
+    $phase = [string]$o["phase"]
+    if ($phase -notmatch '^[0-9]+(\.[0-9]+)?$') { Fail $u }
+    if ($o.ContainsKey("plan") -ne $o.ContainsKey("answer")) { Fail $u }
+    if (-not (Test-Path $ConfPath)) { Fail "no config" }
+    $conf = Read-Conf $ConfPath
+    $d = Join-Path $Root ".gsd/phases/$phase"
+    if (-not (Test-Path -LiteralPath $d -PathType Container)) { Fail "phase directory not found: .gsd/phases/$phase" }
+    foreach ($l in @(Sync-Checkpoints $phase)) { Write-Host $l }
+    Update-Checkpoints $phase
+    if ($o.ContainsKey("plan")) {
+        $id = Get-PlanId ([string]$o["plan"])
+        if ($id -cnotmatch '^[A-Za-z0-9._-]+$') { Fail $u }
+        $rel = ".gsd/phases/$phase/$id-CHECKPOINT.md"; $f = Join-Path $Root $rel
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { Fail "no checkpoint for plan ${id}: $rel does not exist" }
+        if ((Get-CpStatus $f) -ceq "resolved") { Fail "the checkpoint of plan $id is resolved (the plan has its SUMMARY): nothing to answer" }
+        $c = Get-FrontValue $f "commit"
+        if ($c -ne "") {
+            if (@(Get-GitLines $Root @("rev-parse", "-q", "--verify", "$c^{commit}")).Count -gt 0) {
+                $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+                try { & git -C $Root merge-base --is-ancestor $c HEAD 2>$null | Out-Null; $anc = ($LASTEXITCODE -eq 0) } finally { $ErrorActionPreference = $prev }
+                if (-not $anc) {
+                    $brs = @(Get-GitLines $Root @("branch", "--format=%(refname:short)", "--contains", $c)); $br = ""; if ($brs.Count -gt 0) { $br = $brs[0].TrimEnd("`r") }
+                    $on = ""; if ($br -ne "") { $on = ": they are on branch $br" }
+                    $mb = $br; if ($mb -eq "") { $mb = "<branch>" }
+                    Fail "the completed tasks of plan $id (commit $c) are not in HEAD$on. Merge them first (git merge --no-edit $mb), then run this again"
+                }
+            } else { Write-Host "WARNING: commit $c of plan $id is not in this repository: the resumed executor checks git log itself" }
+        }
+        Set-FrontValue $f "status" "answered"; Set-FrontValue $f "answered" (Get-NowIso)
+        $keep = New-Object System.Collections.Generic.List[string]
+        foreach ($l in @(Get-Lines $f)) { if ($l -ceq "## Answer") { break }; $keep.Add($l) }
+        while ($keep.Count -gt 0 -and $keep[$keep.Count - 1] -eq "") { $keep.RemoveAt($keep.Count - 1) }
+        Write-Text $f (($keep -join "`n") + "`n`n## Answer`n`n" + ([string]$o["answer"] -replace "`r", "") + "`n")
+        Write-Host "checkpoint: answer recorded -> $rel"
+        Write-Host "next: $(Get-CpNext $conf $phase $id)"
+        return
+    }
+    $no = 0; $na = 0; $nr = 0; $lines = @()
+    foreach ($f in (Get-PhaseFiles $phase '-CHECKPOINT\.md$')) {
+        $id = $f.Substring(0, $f.Length - 14); $rel = ".gsd/phases/$phase/$f"; $cpp = Join-Path $d $f
+        $ty = Get-FrontValue $cpp "type"; if ($ty -eq "") { $ty = "checkpoint" }
+        $s = Get-CpStatus $cpp
+        if ($s -ceq "open") { $no++; $lines += "  open: $rel (${ty}): show it to the user, then checkpoint --phase $phase --plan $id --answer `"<the user's answer>`"" }
+        elseif ($s -ceq "answered") { $na++; $lines += "  answered: ${rel}: $(Get-CpNext $conf $phase $id)" }
+        else { $nr++ }
+    }
+    Write-Host "checkpoints: phase ${phase}: $no open, $na answered, $nr resolved"
+    foreach ($l in $lines) { Write-Host $l }
+    if ($no + $na -gt 0) { Write-Host "next: answer every open one, then resume each answered plan one at a time, in the project; the next wave starts when every plan of this one has its SUMMARY" }
+}
+
 # ---- dependencies (code and data profiles): new packages are chosen in research (the
 # Dependencies table of RESEARCH.md) and declared by one wave-1 plan (deps: in its frontmatter).
 # deps.check=on checks that contract; tools/deptools.py reads the manifests (git is read-only).
@@ -2551,6 +2753,7 @@ switch ($Command) {
     "plan-check" { Invoke-PlanCheck }
     "lint" { Invoke-Lint }
     "tools" { Invoke-Tools }
+    "checkpoint" { Invoke-Checkpoint }
     "asset" { Invoke-Asset }
     "report" { Invoke-Report }
     "handoff" { Invoke-Handoff }
@@ -2565,5 +2768,5 @@ switch ($Command) {
     "sync" { Invoke-Sync }
     "cleanup" { Invoke-Cleanup }
     "claude-run" { Invoke-ClaudeRun }
-    default { Get-Content $PSCommandPath -TotalCount 28 | Select-Object -Skip 1; exit 2 }
+    default { Get-Content $PSCommandPath -TotalCount 29 | Select-Object -Skip 1; exit 2 }
 }

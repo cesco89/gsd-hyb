@@ -12,4 +12,13 @@
 >
 > **Anti-block rule:** never end your turn after a banner and never ask for confirmation between
 > plans or waves. While any `*-PLAN.md` in `.gsd/phases/{N}/` has no matching `*-SUMMARY.md`,
-> launch the next one in the same turn. Stop only on `checkpoint`, `blocked` or `error`.
+> launch the next one in the same turn. Stop only on `checkpoint`, `blocked` or `error`; for the
+> first two, as below.
+>
+> **Checkpoints (`checkpoint` or `blocked`).** Run the wave's remaining plans first. Then run
+> `{{PS}} checkpoint --phase {N}` (Bash: `{{SH}} checkpoint --phase {N}`) and follow it: show each
+> open checkpoint file to the user, record each answer in the user's own words with
+> `checkpoint --phase {N} --plan {n} --answer "<answer>"`, then run the same `claude-run` command
+> for each answered plan, one at a time: it continues from the checkpoint (it refuses a plan whose
+> checkpoint has no answer, before spending tokens). The next wave starts when every plan of this
+> wave has its SUMMARY.

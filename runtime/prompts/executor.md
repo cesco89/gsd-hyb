@@ -3,7 +3,7 @@ Agent definition: `.agents/agents/gsd-executor.md`
 Invocation:
 ```
 plan_path: {{PLAN}}
-phase: {{PHASE}}
+phase: {{PHASE}}{{CONTINUATION}}
 ```
 
 Read `.gsd/STATE.md` and `PROJECT_RULES.md` first. Execute this plan only. One commit per task,

@@ -46,7 +46,9 @@ invocation. If `project.profile` is `auto`, the profiles are not chosen yet: run
 ## Workflow rules
 
 - **Waves:** never stop between plans or waves; continue while any `*-PLAN.md` lacks its
-  `*-SUMMARY.md`. Stop only on `checkpoint`, `blocked` or `error`.
+  `*-SUMMARY.md`. Stop only on `checkpoint`, `blocked` or `error`. A plan that stopped at a
+  checkpoint resumes only through `gsd-hyb checkpoint` (it records the user's answer, and the next
+  run continues from it); never relaunch it from the start.
 - **Escalation** goes to the escalation role only when: the debugger returns `status: escalate`
   (3 strikes), a must-have fails again after its gap closure, or a cross-cutting architectural
   problem is reported.

@@ -663,6 +663,51 @@ step "precheck (Dependencies PASS, dayjs not installed)" precheck --phase 1 --ti
 step "set deps.check=off" set deps.check=off
 step "lint --phase 1 (deps off)" lint --phase 1
 
+# ---------------------------------------------------------------- scenario 9: checkpoints
+echo; echo "scenario 9: checkpoints (record, answer, resume, precheck)"
+P_PS="$WORK/ps9/proj"; P_SH="$WORK/sh9/proj"
+make_project "$P_PS"; make_project "$P_SH"
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd/phases/1"
+  printf '# Roadmap\n\n## Phases\n\n### Phase 1: Api\n**Profile:** code\n' > "$d/.gsd/ROADMAP.md"
+  for n in 1 2; do
+    printf -- '---\nphase: 1\nplan: %s\nwave: 1\nprofile: code\n---\n<task type="auto"><name>T%s</name><files>src/%s.js</files><verify>true</verify><done>ok</done></task>\n' "$n" "$n" "$n" > "$d/.gsd/phases/1/$n-PLAN.md"
+  done
+  (cd "$d" && git add -A && gitc commit -qm "chore: plans")
+done
+step "init-config C" init-config --preset C
+step "set code profile, executor on claude" set project.profiles=code project.profile=code executor.engine=claude executor.model=claude-sonnet-5-5 executor.effort=medium
+step "checkpoint bad args" checkpoint
+step "checkpoint --plan without --answer" checkpoint --phase 1 --plan 2
+step "checkpoint: none yet" checkpoint --phase 1
+step "checkpoint answer without a checkpoint" checkpoint --phase 1 --plan 2 --answer "use chalk"
+# plan 2 stopped in a worktree: its task commit is on branch wt, its checkpoint file has CRLF endings
+for d in "$P_PS" "$P_SH"; do
+  (cd "$d" && git checkout -q -b wt && mkdir -p src && printf 'x\n' > src/2.js && git add src/2.js && gitc commit -qm "feat(phase-1): task 1" && git checkout -q -)
+  c="$(git -C "$d" rev-parse --short wt)"
+  printf -- '---\r\nphase: 1\r\nplan: 2\r\nstatus: open\r\ntype: decision\r\ncommit: %s\r\n---\r\n\r\n## CHECKPOINT REACHED\r\n\r\n**Type:** decision\r\nNeeds chalk (not in deps:). Options: chalk 5.3.0, or no library (about 20 lines).\r\n' "$c" > "$d/.gsd/phases/1/2-CHECKPOINT.md"
+done
+step "checkpoint: one open" checkpoint --phase 1
+dry_step "claude-run executor refused (open checkpoint)" claude-run --role executor --phase 1 --plan .gsd/phases/1/2-PLAN.md
+step "checkpoint answer refused (commits on branch wt)" checkpoint --phase 1 --plan .gsd/phases/1/2-PLAN.md --answer "use chalk"
+for d in "$P_PS" "$P_SH"; do (cd "$d" && git merge -q --no-edit wt); done
+step "checkpoint answer" checkpoint --phase 1 --plan 2 --answer "use chalk 5.3.0 and add it to deps:"
+step "checkpoint answer again (replaces it)" checkpoint --phase 1 --plan 2 --answer "no library: write the 20 lines"
+step "checkpoint: one answered" checkpoint --phase 1
+dry_step "claude-run executor continuation prompt" claude-run --role executor --phase 1 --plan .gsd/phases/1/2-PLAN.md
+dry_step "claude-run executor, plan without checkpoint" claude-run --role executor --phase 1 --plan .gsd/phases/1/1-PLAN.md
+step "precheck (checkpoint not resolved)" precheck --phase 1 --timeout 20
+step "lint-artifacts (checkpoint note)" lint-artifacts --phase 1
+for d in "$P_PS" "$P_SH"; do printf -- '---\nphase: 1\nplan: 2\nprofile: code\n---\n# Summary\n' > "$d/.gsd/phases/1/2-SUMMARY.md"; done
+step "checkpoint: resolved by the summary" checkpoint --phase 1
+step "checkpoint answer refused (resolved)" checkpoint --phase 1 --plan 2 --answer "late"
+step "precheck (checkpoint resolved)" precheck --phase 1 --timeout 20
+# a checkpoint file without frontmatter, with the executor on Gemini
+for d in "$P_PS" "$P_SH"; do printf 'Blocked: STRIPE_KEY is not set.\n' > "$d/.gsd/phases/1/1-CHECKPOINT.md"; done
+step "set executor on gemini" set executor.engine=gemini executor.model=flash
+step "checkpoint: open, no frontmatter" checkpoint --phase 1
+step "checkpoint answer (gemini resume line)" checkpoint --phase 1 --plan 1 --answer "done: the key is set"
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -7,7 +7,7 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a meas
 
 Where we are (2026-12-14): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
 its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Open:
-phase 7b (code hygiene, added 2026-12-14; step A and B-a done), then an IDE run of acceptance and reviewer (level
+phase 7b (code hygiene, added 2026-12-14; steps A, B-a and B-c done, next B-b), then an IDE run of acceptance and reviewer (level
 `quality`) that also covers 7b, the hygiene bench (7b) together with bench 2b (`t4`, Gemini runs
 from the IDE), phase 7 and phase 8.
 
@@ -301,7 +301,8 @@ project's own. One commit per step, each with a new parity scenario.
 
 **B. Dependencies decided in research and planning** (medium; ~0 tokens). Goal: research and
 planning find the right libraries up front, so the executor is never blocked (principle 3). Two
-commits: B-a (rules and local checks, implemented 2026-12-14) and B-b (registry check).
+commits: B-a (rules and local checks, implemented 2026-12-14), B-c (checkpoint and resume,
+added 2026-12-14, before B-b) and B-b (registry check).
 Decided 2026-12-14: research is needed for every new package, except that for **one well-known
 package** (GSD discovery level 1) the planner may write the Dependencies table itself; key
 `deps.check=on|off`, on in the presets, a config without it runs no checks.
@@ -338,6 +339,35 @@ package** (GSD discovery level 1) the planner may write the Dependencies table i
       (scripts and version catalogs), SwiftPM, vcpkg, Conan.
 - [x] Parity scenario 8 (13 steps); scenario 7 now strips `deps.*` too for its 1.1 config; full
       parity 171/171.
+- [x] **B-c** Checkpoint and resume, the same on both engines (added 2026-12-14: with B-a a
+      package outside `deps:` stops the executor, and today a stopped Claude executor cannot be
+      resumed: `claude-run` has no way to pass the completed tasks or the user's answer; on Gemini
+      the answer travels only if the chat copies it into the prompt).
+      - The executor writes `.gsd/phases/N/<n>-CHECKPOINT.md` when it stops (`checkpoint` or
+        `blocked`): GSD's "CHECKPOINT REACHED" block, the HEAD commit, `status: open`. On Claude,
+        `claude-run` writes it from the reply when the agent did not.
+      - New subcommand `checkpoint --phase N [--plan P --answer "<text>"]`: lists open checkpoints,
+        or records the user's answer (`status: answered`). Refuses when the stop commit is not in
+        HEAD (a worktree of a 2+ plan wave not merged yet) and names the branch to merge.
+      - `claude-run --role executor` refuses an `open` checkpoint before spending tokens, and with
+        an `answered` one builds the continuation prompt (the file, the completed tasks' commits,
+        "do not redo them", the answer). Gemini: the route block relaunches `gsd-executor` with
+        `continuation: <file>`; an agent block says to return the checkpoint again, doing nothing,
+        when the file has no answer. The file becomes `status: resolved` when the plan's SUMMARY
+        exists.
+      - `precheck`: an open checkpoint of the phase is a FAIL; resolved ones are listed with their
+        answer (the decisions the verifier must respect). The handoff lists open checkpoints, so
+        `/resume` in a new chat continues from them.
+      - Waves with parallel subagents (decided 2026-12-14): the other plans of the wave finish
+        first (with `claude -p`, the wave's remaining plans run), then every checkpoint is asked
+        together; answered plans resume one at a time, in the project (workspace `inherit`), so
+        two resumed plans never edit a manifest in parallel; `blocked` is handled like a
+        checkpoint. Instead of the handoff, `lint-artifacts` notes pending checkpoints at the end
+        of a wave and the `/resume` block runs `checkpoint --phase N`.
+      - Implemented 2026-12-14: parity scenario 9 (22 steps: checkpoint command, refusal and
+        continuation prompt via `GSD_HYB_DRY_RUN`, unmerged branch, precheck, a file without
+        frontmatter); full parity 193/193. The Gemini path and the worktree merge are checked in the
+        IDE run (2.2).
 - [ ] **B-b** `deps-check`: each row of the Dependencies table against its public registry (npm,
       PyPI, crates.io, Go proxy, Packagist, RubyGems, NuGet, Maven Central, pub.dev, Hex) and
       OSV.dev. Errors: package not found (a name the model invented), deprecated, archived or
