@@ -73,6 +73,15 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   (names or patterns never sent). Only ecosystem, name and version are sent; an ecosystem the
   project sends to its own registry (`.npmrc`, pip index, `NuGet.config`, ...) is skipped. Answers
   are cached for 24 hours in `.gsd-hyb/deps-cache.json`.
+- **Reuse** (`code.reuse=on|off`, on in the presets; a config without the key has it off): new
+  subcommand `index [--phase N]` writes `.gsd/CODE_INDEX.md` (public definitions, one line each:
+  Python with `ast`; JS/TS, Go, Rust, Java, Kotlin, C#, PHP, Ruby, Dart, Swift, Elixir, C/C++ by
+  patterns; other languages through universal-ctags), at most 400 lines with the phase's
+  directories first; run before the planner and at the end of each wave, ignored by git. Tasks
+  list the code they reuse in `<reuse>path::symbol</reuse>`, checked by `plan-check`; the
+  executor reads only those definitions. A "Reuse" section of PRECHECK.md fails on new code that
+  copies code that existed before the phase (8-line windows) and lists repeats among new code and
+  functions over 60 lines. Text work in `runtime/tools/indextools.py`.
 - The Claude researcher may read web pages: `claude-run --role researcher` allows `WebSearch` and
   `WebFetch` (only for that role).
 - Clean-code rules in the `code` and `data` profiles: only what the task needs, plain code, reuse

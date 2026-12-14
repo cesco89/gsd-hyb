@@ -46,6 +46,10 @@ allowed values, how missing values are handled.
 - Must-haves are checks with numbers: row counts, totals, value ranges, a metric with a tolerance
   (e.g. "accuracy >= 0.80 on the held-out set").
 - One plan per pipeline stage (ingest, clean, analyse, report), in dependency order.
+- Reuse: before writing the tasks read `.gsd/CODE_INDEX.md` (the project's public definitions,
+  when it exists). Each task that uses existing code lists it in `<reuse>`, one `path::symbol`
+  per line (e.g. `src/api/users.ts::parseUser`); plan-check checks each one exists. Code that two
+  tasks need is written once, in the earlier wave, and the later task reuses it.
 - New packages: one wave-1 plan lists them in its frontmatter, `deps: [name, ...]` (names as in the
   manifest), each one in the Dependencies table of RESEARCH.md. Its first task installs them at
   those versions, writes the config of any new tool, registers the Toolchain commands with
@@ -68,6 +72,8 @@ allowed values, how missing values are handled.
   the plan says otherwise).
 - Keep pipeline code short and plain: one clear step per function, no abstraction the plan does
   not need, a short comment only where the purpose is not obvious. Reuse existing steps.
+- Read only the definitions your task's `<reuse>` names (their line is in `.gsd/CODE_INDEX.md`)
+  and call them; never write a second version of code the project already has.
 - Install only the packages in your plan's `deps:`, at the versions in RESEARCH.md, and use them
   as its "Minimal use" shows. A package that is not in `deps:` is not a blocking issue to fix
   yourself (GSD Rule 3): it is an architectural decision (Rule 4). Stop at a checkpoint that
@@ -85,6 +91,8 @@ allowed values, how missing values are handled.
 - PRECHECK.md, Code tools: every lint or type problem listed as new is a gap; so is a new rule
   suppression whose reason is not in its plan's summary.
 - PRECHECK.md, Dependencies: every undeclared package is a gap.
+- PRECHECK.md, Reuse: every `copied: FAIL` line (new code repeating code that existed before the
+  phase) is a gap; repeats in new code and long functions are notes for the reviewer.
 - Re-run the pipeline from the raw data in a clean state (delete generated outputs first), then
   compare every reported number with the regenerated one, within the stated tolerance.
 - Check that columns used in the analysis are described in `DATA_DICTIONARY.md`.

@@ -47,6 +47,10 @@ explicit so that every role applies the same one.
 - Plans of the same wave must not edit the same files.
 - Plan only what the must-haves need: no task "for later", no option, layer or abstraction nobody
   asked for. Prefer code the project already has and the standard library.
+- Reuse: before writing the tasks read `.gsd/CODE_INDEX.md` (the project's public definitions,
+  when it exists). Each task that uses existing code lists it in `<reuse>`, one `path::symbol`
+  per line (e.g. `src/api/users.ts::parseUser`); plan-check checks each one exists. Code that two
+  tasks need is written once, in the earlier wave, and the later task reuses it.
 - New packages: one wave-1 plan lists them in its frontmatter, `deps: [name, ...]` (names as in the
   manifest), each one in the Dependencies table of RESEARCH.md. Its first task installs them at
   those versions, writes the config of any new tool, registers the Toolchain commands with
@@ -70,6 +74,8 @@ explicit so that every role applies the same one.
   parameters, abstractions or functions. A short comment only where the purpose is not obvious.
 - Reuse what the project already has. Extract a shared function at the second real use, not
   before.
+- Read only the definitions your task's `<reuse>` names (their line is in `.gsd/CODE_INDEX.md`)
+  and call them; never write a second version of code the project already has.
 - Install only the packages in your plan's `deps:`, at the versions in RESEARCH.md, and use them
   as its "Minimal use" shows. A package that is not in `deps:` is not a blocking issue to fix
   yourself (GSD Rule 3): it is an architectural decision (Rule 4). Stop at a checkpoint that
@@ -93,6 +99,8 @@ explicit so that every role applies the same one.
 - PRECHECK.md, Code tools: every lint or type problem listed as new is a gap; so is a new rule
   suppression whose reason is not in its plan's summary.
 - PRECHECK.md, Dependencies: every undeclared package is a gap.
+- PRECHECK.md, Reuse: every `copied: FAIL` line (new code repeating code that existed before the
+  phase) is a gap; repeats in new code and long functions are notes for the reviewer.
 
 ## debugger
 
@@ -120,5 +128,5 @@ explicit so that every role applies the same one.
   must-have.
 - Clean code: dead code, functions or options nothing uses, abstractions with one caller,
   comments that repeat the code, clever code where plain code would do. These are `should-fix`
-  unless they hide a defect.
+  unless they hide a defect. Start from PRECHECK.md, Reuse (repeats, long functions).
 - A must-fix finding names the input that breaks and the expected result.

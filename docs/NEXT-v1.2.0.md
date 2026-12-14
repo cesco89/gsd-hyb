@@ -72,7 +72,9 @@ role rules, `deps:`, plan-check rules and the manifest guard (`runtime/tools/dep
 both engines (`checkpoint` subcommand, `<n>-CHECKPOINT.md`). Step B-b is done (2026-12-14;
 parity 222/222): `deps-check` on the public registries, GitHub and OSV.dev (keys `deps.registry`,
 `deps.registry.skip`; fixtures via `GSD_HYB_REGISTRY_FILE`), one researcher `--mode fix` on errors,
-WebSearch/WebFetch for the Claude researcher. Next: step C (reuse index and duplicates). gsd-hyb
+WebSearch/WebFetch for the Claude researcher. Step C is done (2026-12-14; parity 237/237):
+`index` -> `.gsd/CODE_INDEX.md`, `<reuse>` checked by plan-check, PRECHECK "Reuse" (key
+`code.reuse`). Next: step D (`/refactor N`). gsd-hyb
 never installs or chooses tools.
 
 ### 2.2 IDE run of the `quality` level (acceptance, reviewer and 7b) — Claude-heavy (medium)

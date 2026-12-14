@@ -34,6 +34,8 @@ block|.agent/workflows/map.md|## 0. Delegate the Mapping|route-researcher|route.
 
 # --- planning
 block|.agent/workflows/plan.md|## 6. Create Plans|route-planner|route.{engine}.md|planner|--phase {N}|
+# code index before the planner (a later line lands above an earlier one: above the planner)
+block|.agent/workflows/plan.md|## 6. Create Plans|index|index.md|||if:code.reuse=on
 
 # --- plan check (only with plan_check=on)
 block|.agent/workflows/plan.md|## 7. Verify Plans (Checker Logic)|plan-check|plan-check.md|||if:plan_check=on

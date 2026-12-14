@@ -850,6 +850,76 @@ step "set deps.registry=off" set deps.registry=off
 step "deps-check (registry off)" deps-check --phase 1
 step "deps-check --package (registry off)" deps-check --package "npm:zod@3.23.8"
 
+# ---------------------------------------------------------------- scenario 11: reuse
+echo; echo "scenario 11: reuse (index, <reuse>, copied code, long functions)"
+P_PS="$WORK/ps11/proj"; P_SH="$WORK/sh11/proj"
+make_project "$P_PS"; make_project "$P_SH"
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd/phases/1" "$d/src/api" "$d/pkg" "$d/lib" "$d/tests"
+  printf '# Roadmap\n\n## Phases\n\n### Phase 1: Users\n**Profile:** code\nAdmin and guest users in src/api.\n' > "$d/.gsd/ROADMAP.md"
+  cat > "$d/src/api/users.ts" <<'TS'
+import { z } from "zod";
+
+/** Validates and normalizes a user payload. */
+export function parseUser(raw: unknown): User {
+  const data = schema.parse(raw);
+  const name = data.name.trim();
+  const email = data.email.toLowerCase();
+  const age = Number(data.age);
+  if (Number.isNaN(age)) throw new Error("age must be a number");
+  const tags = (data.tags || []).map((t) => t.trim()).filter(Boolean);
+  const createdAt = new Date(data.createdAt);
+  const id = `${name}:${email}`.toLowerCase();
+  return { id, name, email, age, tags, createdAt };
+}
+
+export const formatUser = (u: User): string => `${u.name} <${u.email}>`;
+export interface User { name: string; email: string }
+export class UserRepo {
+  save(u: User) { return u; }
+}
+function helper() { return 1; }
+TS
+  printf 'def slugify(text, sep="-"):\n    """Turn text into a URL slug."""\n    return sep.join(text.lower().split())\n\n\ndef _private():\n    return 1\n\n\nclass Cache:\n    """Small LRU cache."""\n    def get(self, key):\n        return key\n' > "$d/src/util.py"
+  printf 'package pkg\n\n// Store keeps items in memory.\ntype Store struct{}\n\n// Get returns an item.\nfunc (s *Store) Get(id string) (string, error) {\n\treturn id, nil\n}\n\nfunc helper() int { return 1 }\n' > "$d/pkg/store.go"
+  printf '# Greets people.\nclass Greeter\n  def hello(name)\n    "hi #{name}"\n  end\n\n  private\n\n  def secret\n    1\n  end\nend\n' > "$d/lib/greeter.rb"
+  printf 'def test_slug():\n    assert True\n' > "$d/tests/test_util.py"
+  # plan 1: one reuse that exists, one misspelt, one in a missing file, one malformed, one in a file plan 2 creates
+  printf -- '---\nphase: 1\nplan: 1\nwave: 1\nprofile: code\n---\n<task type="auto"><name>Admin</name><files>src/api/admin.ts</files><reuse>\nsrc/api/users.ts::parseUser\nsrc/util.py::Cache.get, src/api/users.ts::parseUsr\nsrc/nope.ts::x\nparseUser\nsrc/api/guest.ts::parseGuest\n</reuse><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/1-PLAN.md"
+  printf -- '---\nphase: 1\nplan: 2\nwave: 1\nprofile: code\n---\n<task type="auto"><name>Guest</name><files>src/api/guest.ts</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/2-PLAN.md"
+  (cd "$d" && git add -A && gitc commit -qm "chore: project")
+done
+step "init-config C (code.reuse=on)" init-config --preset C
+step "set code profile, code tools and registry off" set project.profiles=code project.profile=code code.lint=off code.typecheck=off code.test=off code.format=off deps.registry=off
+step "set code.reuse=maybe (refused)" set code.reuse=maybe
+step "index bad args" index --phase x
+step "index (whole project)" index
+step "index --phase 1 (src/api first)" index --phase 1
+step "plan-check (reuse errors, writes the baseline)" plan-check --phase 1
+for d in "$P_PS" "$P_SH"; do
+  sed -i '/^src\/api\/users.ts::parseUsr$/d; s/, src\/api\/users.ts::parseUsr$//; /^src\/nope.ts::x$/d; /^parseUser$/d' "$d/.gsd/phases/1/1-PLAN.md"
+done
+step "plan-check (reuse ok)" plan-check --phase 1
+dry_step "claude-run planner prompt (reuse)" claude-run --role planner --phase 1
+# the executors: guest.ts copies parseUser's body; admin.ts repeats a block of its own and has a long function
+for d in "$P_PS" "$P_SH"; do
+  { printf 'export function parseGuest(raw: unknown) {\n'; sed -n '5,13p' "$d/src/api/users.ts"; printf '  return { id, name };\n}\n'; } > "$d/src/api/guest.ts"
+  (cd "$d" && git add src/api/guest.ts && gitc commit -qm "feat(phase-1): guest")
+  { for f in one two; do
+      printf 'export function %sAdmin(raw: unknown) {\n  const a = raw as Record<string, string>;\n  const role = a.role.trim();\n  const level = Number(a.level);\n  const scope = a.scope.split(",");\n  const owner = a.owner.toLowerCase();\n  const team = a.team.toUpperCase();\n  const since = new Date(a.since);\n  const key = `${role}:${owner}`;\n  return { role, level, scope, owner, team, since, key };\n}\n' "$f"
+    done
+    printf 'export function report() {\n'; for i in $(seq 1 64); do printf '  const v%s = %s * 2;\n' "$i" "$i"; done; printf '  return v1;\n}\n'; } > "$d/src/api/admin.ts"
+done
+step "lint-artifacts (index refreshed)" lint-artifacts --phase 1
+step "precheck (Reuse FAIL: copied code)" precheck --phase 1 --timeout 20
+for d in "$P_PS" "$P_SH"; do
+  printf 'import { parseUser } from "./users";\n\nexport function parseGuest(raw: unknown) {\n  return parseUser(raw);\n}\n' > "$d/src/api/guest.ts"
+done
+step "precheck (Reuse PASS, repeats and long function as INFO)" precheck --phase 1 --timeout 20
+step "set code.reuse=off" set code.reuse=off
+step "precheck (no Reuse section)" precheck --phase 1 --timeout 20
+step "plan-check (reuse not checked)" plan-check --phase 1
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

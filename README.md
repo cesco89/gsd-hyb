@@ -691,6 +691,29 @@ commands yourself, or let the first phase do it (research picks the toolchain, t
   uncommitted changes, then commits `style(phase-N)`. With `auto` it runs only when the project
   has its own formatter config, so no style is guessed. If it fails, the files are restored.
 
+### Reuse
+
+With `code.reuse=on` (the default in the presets; a config without the key leaves it off) the
+planner works from what the code already has, and copied code is caught without a model:
+
+- **Index.** `index` writes `.gsd/CODE_INDEX.md`: the public definitions of the project's source
+  files, one line each (line, signature, first line of the doc comment), grouped by file. Python
+  is read with `ast`; JS/TS, Go, Rust, Java, Kotlin, C#, PHP, Ruby, Dart, Swift, Elixir and C/C++
+  by patterns (a definition written over several lines may be missed); other languages through
+  universal-ctags when it is installed, otherwise listed as not indexed. Tests, generated,
+  vendored and ignored files are left out. It is limited to 400 lines (about 6,000 tokens): the
+  directories the phase names in ROADMAP.md or RESEARCH.md come first, the rest is summed up per
+  directory. It runs before the planner (`claude-run` does it; on Gemini a block in `/plan` step 6)
+  and at the end of each wave; it is ignored by git (a derived file).
+- **`<reuse>`.** Each task lists the definitions it uses, one `path::symbol` per line.
+  `plan-check` fails on one that does not exist (unless a plan of the phase creates its file);
+  the executor reads only those lines, not the whole index.
+- **PRECHECK.md, Reuse.** Code added since the phase's base is compared, in windows of 8 lines
+  (blank lines, comments and imports ignored), with the code at the base: a new copy of code that
+  already existed is a FAIL (reuse it, or extract a shared function), a gap for the verifier.
+  Repeats among the new code and functions over 60 lines that the phase added or changed are
+  INFO for the reviewer.
+
 ### Dependencies
 
 New packages are decided before the code is written, so the executor never has to pick one in the
@@ -860,6 +883,7 @@ earlier phases. `handoff` writes it on demand.
 | `.gsd/phases/N/DEPS-CHECK.md` | The Dependencies table checked on the registries and OSV.dev | Yes, with the phase |
 | `.gsd/phases/N/BASELINE.md` | The phase's base commit and the linter problems before it (code tools, dependency guard) | Yes, with the phase |
 | `.gsd/HANDOFF.md` | Handoff for the next chat | No (ignored; regenerated) |
+| `.gsd/CODE_INDEX.md` | The project's public definitions, for reuse | No (ignored; regenerated) |
 | `.gsd/checks/` | Your project checks and `banned.txt` | Yes |
 | `.agents/agents/gsd-hyb-artist.md` | Image agent, only with `artist=on` (generated) | Yes |
 | `ART_BIBLE.md`, `ASSETS.md`, `assets/` | Image contracts and the images (design projects) | Yes (consider Git LFS for `assets/`) |
@@ -898,6 +922,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `precheck --phase N [--timeout S]` | Run the phase's verify commands, profile checks and `.gsd/checks/` scripts; write `PRECHECK.md` |
 | `lint [--phase N] [file...]` | The project's linter and type checker on the files (default: the files changed since the phase's base, or since HEAD); with `--phase`, only problems new since the phase started, and packages added to a manifest without a plan's `deps:`; exit 1 on problems |
 | `tools` | The code tools: configured value and what `auto` detects |
+| `index [--phase N]` | Write `.gsd/CODE_INDEX.md`, the project's public definitions (the phase's directories first) |
 | `checkpoint --phase N [--plan n --answer "..."]` | List the phase's plans stopped at a checkpoint, or record the user's answer to one (refused while its commits sit on an unmerged branch) |
 | `asset --from F --to P [--size WxH] [--fit cover\|contain] [--format png\|jpg\|webp]` | Place a generated image in the project at its size and format (Python with Pillow) |
 | `plan-check --phase N` | Check the phase's plans before `/execute` (frontmatter, `<verify>` is valid bash, `<done>`, same-wave file conflicts, roadmap profile, `deps:`); write `PLAN-CHECK.md`; exit 1 on errors. The last line says whether the planner may fix them once |
@@ -910,7 +935,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 
 Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries` (`0|1`),
 `acceptance` (`on|off`), `reviewer` (`off|all|<profiles>`), `artist` (`on|off`), `artist.model` (`flash|pro|inherit`), `acceptance.model`, `reviewer.model` (and `.effort`),
-`code.lint`, `code.typecheck`, `code.test`, `code.format` (`auto|off|<command>`), `deps.check` (`on|off`), `deps.auto` (`off|dev`),
+`code.lint`, `code.typecheck`, `code.test`, `code.format` (`auto|off|<command>`), `code.reuse` (`on|off`), `deps.check` (`on|off`), `deps.auto` (`off|dev`),
 `deps.registry` (`on|off`), `deps.registry.skip` (names or patterns), `project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
 `chat.recommended`, `gemini.alias.{flash,pro,inherit}`, `claude.billing`,
 `claude.max_budget_usd`, `gemini.billing`, `claude.permission.readonly`,

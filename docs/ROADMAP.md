@@ -7,7 +7,7 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a meas
 
 Where we are (2026-12-14): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
 its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Open:
-phase 7b (code hygiene, added 2026-12-14; steps A and B done, next C), then an IDE run of acceptance and reviewer (level
+phase 7b (code hygiene, added 2026-12-14; steps A, B and C done, next D), then an IDE run of acceptance and reviewer (level
 `quality`) that also covers 7b, the hygiene bench (7b) together with bench 2b (`t4`, Gemini runs
 from the IDE), phase 7 and phase 8.
 
@@ -400,14 +400,21 @@ package** (GSD discovery level 1) the planner may write the Dependencies table i
       the researcher only.
 
 **C. Reuse index and duplicates** (medium; likely saves tokens)
-- [ ] `index` command, a Python tool in `runtime/tools/` (as `asset.py`, so one implementation for
+- [x] `index` command, a Python tool in `runtime/tools/` (as `asset.py`, so one implementation for
       both scripts; skipped with a notice without Python): public definitions (Python, JS/TS
       first) → `.gsd/CODE_INDEX.md`, one line per symbol (`file:line`, signature, first doc line).
       Regenerated at the end of every wave.
-- [ ] Planner reads the index and lists `<reuse>` symbols per task; `plan-check` checks they
+- [x] Planner reads the index and lists `<reuse>` symbols per task; `plan-check` checks they
       exist. The executor reads only those, not the whole index.
-- [ ] Duplicate detector (normalized N-line windows, hashed) and long-function warnings
+- [x] Duplicate detector (normalized N-line windows, hashed) and long-function warnings
       (> N lines): reported in PRECHECK for the verifier and the reviewer.
+      - Decided 2026-12-14: index capped at 400 lines (phase directories first, the rest summed up
+        per directory); `.gsd/CODE_INDEX.md` ignored by git; FAIL only for new code that copies
+        code existing before the phase (repeats in new code and long functions are INFO); windows
+        of 8 lines, long = over 60 lines; key `code.reuse=on|off` (on in the presets, missing =
+        off). Python via `ast`, 12 more languages by patterns, the rest via universal-ctags.
+      - Implemented 2026-12-14 (`runtime/tools/indextools.py`): parity scenario 11 (15 steps);
+        full parity 237/237.
 
 **D. `/refactor N`** (medium-large; tokens only when there is something to fix)
 - [ ] Key `refactor=off|manual|auto`: `manual` by default, `auto` only at level `quality` (after a

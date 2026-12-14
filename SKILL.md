@@ -62,6 +62,7 @@ If the user typed `/gsd-hyb <sub>`, run it directly and report, without the wiza
 | `level` | `HYB set quality.level=<economy|balanced|quality>`, then `HYB apply` | Without an argument, show the current level (`HYB status`) and the three levels from setup step 4b; ask which one. Confirm before applying. A level rewrites the role models and plan-check options (engines stay); `custom` keeps the values as they are. |
 | `deps-check` | `HYB deps-check --phase N` or `HYB deps-check --package npm:chalk@5.3.0` | The phase's researched packages (or the ones named) on their public registries and OSV.dev: exists, deprecated or abandoned, known vulnerabilities. No tokens. |
 | `checkpoint` | `HYB checkpoint --phase N` | Plans stopped at a checkpoint and how to resume them. The answer is recorded with `HYB checkpoint --phase N --plan n --answer "<the user's words>"`. |
+| `index` | `HYB index --phase N` | Write `.gsd/CODE_INDEX.md`, the project's public definitions that the planner reuses (no tokens). |
 | `tools` | `HYB tools` | The project's code tools (linter, type checker, tests, formatter): configured value and what `auto` detects. To change one, follow setup step 3c. |
 | `profile` | see "Choosing profiles" below | Shows the current profiles, proposes new ones from SPEC.md, confirms, then `HYB set`. No `apply` needed: agents read the profiles at run time. |
 | `report` | `HYB report` | Per phase: profiles, plans, gap-closure plans, verification, first pass, Claude runs and cost (list price), escalations, Gemini quota used. Then advice lines. Show the table as is. For each advice line ask whether to apply it; apply only the confirmed ones with `HYB set ...` then `HYB apply`. Never change the config on your own. |
@@ -163,6 +164,9 @@ Ask once: keep `auto` (recommended), give a command for a tool (e.g. a monorepo:
 config written by gsd-hyb 1.1 or older has no `code.*` keys and runs no code tools: on re-apply,
 offer `HYB set code.lint=auto code.typecheck=auto code.test=auto code.format=auto`. `HYB tools`
 needs Python 3 to detect; without it, tell the user to install it or give the commands.
+`code.reuse=on` (default) indexes the project's public definitions for the planner, checks each
+task's `<reuse>` and fails precheck on new copies of existing code; a config without the key (1.1
+and older) has it off: on re-apply, offer `HYB set code.reuse=on`.
 
 Dependencies, in the same message: with `deps.check=on` (default) new packages are chosen in
 research and declared by one wave-1 plan (`deps:`); the executor stops and asks before adding any

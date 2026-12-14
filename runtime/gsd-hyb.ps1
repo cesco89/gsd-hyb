@@ -10,6 +10,7 @@ Run from the project root:
   gsd-hyb.ps1 deps-check --phase <N> | --package <eco>:<name>@<version>[,...]   packages on their registries
   gsd-hyb.ps1 lint [--phase <N>] [file...]       linter, type checker and dependency guard on these files
   gsd-hyb.ps1 tools                              the project's code tools: configured and detected
+  gsd-hyb.ps1 index [--phase <N>]                public definitions for reuse -> .gsd/CODE_INDEX.md
   gsd-hyb.ps1 checkpoint --phase <N> [--plan <n> --answer "<text>"]   list or answer stopped plans
   gsd-hyb.ps1 asset --from <img> --to <path> [--size WxH] [--fit cover|contain]   place a generated image
   gsd-hyb.ps1 report [--phase <N>]           cost, quota, verification per phase, and advice
@@ -255,6 +256,7 @@ function Invoke-LintArtifacts {
     foreach ($l in @(Invoke-CodeFormat $conf $phase)) { Write-Host $l }
     $g = Invoke-DepsGuard $conf $phase
     foreach ($l in $g.lines) { Write-Host $l }
+    if (Test-ReusePhase $conf $phase) { foreach ($l in @(Invoke-IndexRun $phase)) { Write-Host $l } }
     foreach ($l in @(Sync-Checkpoints $phase)) { Write-Host $l }
     Update-Checkpoints $phase
     foreach ($l in @(Get-CpNote $phase)) { Write-Host $l }
@@ -303,6 +305,7 @@ function Test-Conf($conf) {
     $x = Get-C $conf "deps.check"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "deps.check must be on|off (got '$x')" }
     $x = Get-C $conf "deps.auto"; if ($x -ne "" -and @("off", "dev") -cnotcontains $x) { $err += "deps.auto must be off|dev (got '$x')" }
     $x = Get-C $conf "deps.registry"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "deps.registry must be on|off (got '$x')" }
+    $x = Get-C $conf "code.reuse"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "code.reuse must be on|off (got '$x')" }
     foreach ($m in @("lint", "typecheck", "test", "format")) {
         $x = Get-C $conf "code.$m"; if (@("on", "yes", "true") -ccontains $x) { $err += "code.$m must be auto, off or a command (got '$x')" }
     }
@@ -1291,6 +1294,8 @@ function Invoke-ClaudeRun {
         Write-Host "gsd-hyb > dry run role=$role model=$model effort=$effort permission=$perm profile=$profList"
         Write-Host "----"; Write-Host -NoNewline $prompt; exit 0
     }
+    # the planner reads what the code already has (code.reuse=on)
+    if ($role -eq "planner" -and (Test-ReusePhase $conf $phase)) { foreach ($l in @(Invoke-IndexRun $phase)) { Write-Host "gsd-hyb > $l" } }
     if ($role -eq "verifier" -and $phase -ne "") {
         Add-UsageSnapshot $phase "precheck" | Out-Null
         foreach ($l in (Invoke-PrecheckRun $conf $phase 300)) { Write-Host "gsd-hyb > $l" }
@@ -1908,6 +1913,17 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
             elseif ($s0 -ceq "#deps pass") { $st.p++ } else { $st.s++ }
         }
     }
+    if (Test-ReusePhase $conf $phase) {
+        if (-not (Test-DepsPy)) { $st.s++; [void]$body.Append("## Reuse$nl$nl### copied: SKIP (needs Python 3)$nl$nl") }
+        else {
+            $base = Get-CodeBase $phase; if ($base -eq "") { $base = "-" }
+            $raw = Invoke-PyTool $script:CodePy "indextools.py" @("reuse", $Root, $phase, $base) -Raw
+            $i = $raw.IndexOf("`n"); $s0 = $raw
+            if ($i -ge 0) { $s0 = $raw.Substring(0, $i); [void]$body.Append($raw.Substring($i + 1)) }
+            if ($s0.StartsWith("#reuse fail ")) { $st.f++; $script:fails += "  - FAIL reuse ($($s0.Substring(12)) copy(ies) of code that existed before the phase)" }
+            elseif ($s0 -ceq "#reuse pass") { $st.p++ } else { $st.s++ }
+        }
+    }
     # --- plans stopped at a checkpoint
     Update-Checkpoints $phase
     $cps = (Get-PhaseFiles $phase '-CHECKPOINT\.md$')
@@ -2038,6 +2054,14 @@ function Invoke-PlanCheckRun($conf, [string]$phase) {
                 if ($l.StartsWith("E`t")) { $errs += $l.Substring(2) } elseif ($l.StartsWith("W`t")) { $warns += $l.Substring(2) }
             }
         } else { $warns += "deps: not checked (needs Python 3)" }
+    }
+    # <reuse>: every definition a task names exists (or a plan of the phase creates its file)
+    if (Test-ReusePhase $conf $phase) {
+        if (Test-DepsPy) {
+            foreach ($l in @(Invoke-PyTool $script:CodePy "indextools.py" @("reuse-check", $Root, $phase))) {
+                if ($l.StartsWith("E`t")) { $errs += $l.Substring(2) }
+            }
+        } else { $warns += "reuse: not checked (needs Python 3)" }
     }
     $status = if ($errs.Count -gt 0) { "issues_found" } else { "passed" }
     # attempt = failed checks in a row; plan_check.retries says how many planner fixes are allowed
@@ -2213,7 +2237,7 @@ function Invoke-CodeCmd([string]$cmd, [int]$to) {
 # write .gsd/phases/<N>/BASELINE.md once, while the phase's code is untouched (plan-check runs
 # before /execute); returns the report line
 function Write-CodeBaseline($conf, [string]$phase) {
-    if (-not ((Test-CodePhase $conf $phase) -or (Test-DepsPhase $conf $phase))) { return @() }
+    if (-not ((Test-CodePhase $conf $phase) -or (Test-DepsPhase $conf $phase) -or (Test-ReusePhase $conf $phase))) { return @() }
     $f = Join-Path $Root ".gsd/phases/$phase/BASELINE.md"
     if (Test-Path -LiteralPath $f) { return @() }
     $h = @(Get-GitLines $Root @("rev-parse", "--short", "HEAD")); if ($h.Count -eq 0) { return @() }
@@ -2559,6 +2583,31 @@ function Invoke-DepsCheck {
     if (-not $r.ok) { exit 1 }
 }
 
+# ---- reuse (code and data profiles, code.reuse=on): .gsd/CODE_INDEX.md for the planner, <reuse>
+# in the plans, copied code in precheck. tools/indextools.py does the work (git is read-only).
+$IndexLines = 400
+# code.reuse=on and a code or data plan in the phase; before the plans exist, the roadmap's
+# Profile line for the phase (or the default profile)
+function Test-ReusePhase($conf, [string]$phase) {
+    if ((Get-C $conf "code.reuse") -cne "on") { return $false }
+    if ((Get-PhaseFiles $phase '-PLAN\.md$').Count -gt 0) { return (Test-CodeProfilePhase $conf $phase) }
+    $rp = @(Get-RoadmapProfiles $phase); if ($rp.Count -eq 0) { $rp = @(Get-ProfDefault $conf) }
+    return (($rp -ccontains "code") -or ($rp -ccontains "data"))
+}
+# writes .gsd/CODE_INDEX.md (the phase's directories first); returns one line
+function Invoke-IndexRun([string]$phase) {
+    if (-not (Test-DepsPy)) { return @("index: skipped (needs Python 3)") }
+    return @(Invoke-PyTool $script:CodePy "indextools.py" @("index", $Root, $phase, [string]$IndexLines))
+}
+# index [--phase N]: public definitions for reuse -> .gsd/CODE_INDEX.md (no tokens)
+function Invoke-Index {
+    $o = Get-Opts $Rest
+    $phase = "-"
+    if ($o.ContainsKey("phase")) { $phase = Get-PhaseArg $o "usage: index [--phase <N>]" }
+    if (-not (Test-DepsPy)) { Fail "index needs Python 3" }
+    foreach ($l in @(Invoke-IndexRun $phase)) { Write-Host $l }
+}
+
 # packages added to the manifests since the phase's base (since HEAD without BASELINE.md) that no
 # plan declares: @{ lines; ok }
 function Invoke-DepsGuard($conf, [string]$phase) {
@@ -2809,6 +2858,7 @@ switch ($Command) {
     "precheck" { Invoke-Precheck }
     "plan-check" { Invoke-PlanCheck }
     "deps-check" { Invoke-DepsCheck }
+    "index" { Invoke-Index }
     "lint" { Invoke-Lint }
     "tools" { Invoke-Tools }
     "checkpoint" { Invoke-Checkpoint }
@@ -2826,5 +2876,5 @@ switch ($Command) {
     "sync" { Invoke-Sync }
     "cleanup" { Invoke-Cleanup }
     "claude-run" { Invoke-ClaudeRun }
-    default { Get-Content $PSCommandPath -TotalCount 30 | Select-Object -Skip 1; exit 2 }
+    default { Get-Content $PSCommandPath -TotalCount 31 | Select-Object -Skip 1; exit 2 }
 }

@@ -10,6 +10,7 @@
 #   gsd-hyb.sh deps-check --phase <N> | --package <eco>:<name>@<version>[,...]   packages on their registries
 #   gsd-hyb.sh lint [--phase <N>] [file...]       linter, type checker and dependency guard on these files
 #   gsd-hyb.sh tools                              the project's code tools: configured and detected
+#   gsd-hyb.sh index [--phase <N>]                public definitions for reuse -> .gsd/CODE_INDEX.md
 #   gsd-hyb.sh checkpoint --phase <N> [--plan <n> --answer "<text>"]   list or answer stopped plans
 #   gsd-hyb.sh asset --from <img> --to <path> [--size WxH] [--fit cover|contain]   place a generated image
 #   gsd-hyb.sh report [--phase <N>]               cost, quota, verification per phase, and advice
@@ -208,6 +209,7 @@ check_conf() {  # check_conf <file> -> prints errors
   x="$(get_c deps.check "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "deps.check must be on|off (got '$x')"
   x="$(get_c deps.auto "$f")"; [ -z "$x" ] || in_list "$x" "off dev" || echo "deps.auto must be off|dev (got '$x')"
   x="$(get_c deps.registry "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "deps.registry must be on|off (got '$x')"
+  x="$(get_c code.reuse "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "code.reuse must be on|off (got '$x')"
   for m in lint typecheck test format; do
     x="$(get_c "code.$m" "$f")"; in_list "$x" "on yes true" && echo "code.$m must be auto, off or a command (got '$x')"
   done
@@ -960,6 +962,8 @@ continuation: $cprel   (the user answered this plan's checkpoint: see GSD-HYB ch
     echo "gsd-hyb > dry run role=$role model=$model effort=$effort permission=$perm profile=$(printf '%s' "$profs" | tr ' ' ',')"
     echo "----"; cat "$pf"; rm -f "$pf" "$out" "$err"; exit 0
   fi
+  # the planner reads what the code already has (code.reuse=on)
+  if [ "$role" = planner ] && reuse_phase_on "$phase"; then index_run "$phase" | sed 's/^/gsd-hyb > /'; fi
   if [ "$role" = verifier ] && [ -n "$phase" ]; then
     usage_snapshot "$phase" precheck > /dev/null
     precheck_run "$phase" 300 | sed 's/^/gsd-hyb > /'
@@ -1126,6 +1130,7 @@ cmd_lint_artifacts() {
   code_format "$phase"
   local rc=0
   deps_guard "$phase" || rc=1
+  if reuse_phase_on "$phase"; then index_run "$phase"; fi
   cp_sync "$phase"; cp_refresh "$phase"; cp_note "$phase"
   lint_phase "$phase" || rc=1
   [ $rc -eq 0 ] || exit 1
@@ -1461,6 +1466,7 @@ EOF
   # --- the project's own test suite, linter and type checker (code and data plans)
   precheck_code "$phase"
   precheck_deps "$phase"
+  precheck_reuse "$phase"
   precheck_checkpoints "$phase"
   # --- project checks, then the phase's acceptance checks (written by the acceptance role)
   run_scripts() {  # run_scripts <dir relative to the root>: run its .sh, .py and .ps1 scripts; sets n
@@ -1599,6 +1605,16 @@ $(deptools plan-check "$ROOT" "$phase" "$(deps_registry_flag)" "$(deps_skip)")
 EOF3
     else add_w "deps: not checked (needs Python 3)"; fi
   fi
+  # <reuse>: every definition a task names exists (or a plan of the phase creates its file)
+  if reuse_phase_on "$phase"; then
+    if deps_py; then
+      while IFS= read -r rec; do
+        case "$rec" in E"	"*) add_e "${rec#E	}" ;; esac
+      done <<EOF4
+$(indextools reuse-check "$ROOT" "$phase")
+EOF4
+    else add_w "reuse: not checked (needs Python 3)"; fi
+  fi
   status=passed; [ $ne -gt 0 ] && status=issues_found
   # attempt = failed checks in a row; plan_check.retries says how many planner fixes are allowed
   attempt=1
@@ -1700,7 +1716,7 @@ $1"; }
 # (plan-check runs before /execute); prints one line
 code_baseline() {
   local phase="$1" f="$ROOT/.gsd/phases/$1/BASELINE.md" base kind res state cmd rc out keys n fm="" secs="" sum=""
-  code_phase_on "$phase" || deps_phase_on "$phase" || return 0
+  code_phase_on "$phase" || deps_phase_on "$phase" || reuse_phase_on "$phase" || return 0
   [ -f "$f" ] && return 0
   base="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)"; [ -n "$base" ] || return 0
   code_init
@@ -2111,6 +2127,51 @@ cmd_deps_check() {
   [ "$(deps_registry_flag)" = on ] || { echo "deps-check: skipped (deps.registry=off: no registry is contacted)"; return 0; }
   deps_py || fail "deps-check needs Python 3"
   deps_check_run "$phase" || exit 1
+}
+
+# ---- reuse (code and data profiles, code.reuse=on): .gsd/CODE_INDEX.md for the planner, <reuse>
+# in the plans, copied code in precheck. tools/indextools.py does the work (git is read-only).
+INDEX_LINES=400
+reuse_on() { [ "$(get_c code.reuse)" = on ]; }
+# reuse_phase_on <phase>: code.reuse=on and a code or data plan in the phase; before the plans
+# exist, the roadmap's Profile line for the phase (or the default profile)
+reuse_phase_on() {
+  local rp
+  reuse_on || return 1
+  if [ -n "$(phase_files "$1" '-PLAN\.md$')" ]; then code_profile_phase "$1"; return; fi
+  rp="$(roadmap_profiles "$1")"; [ -n "$rp" ] || rp="$(prof_default)"
+  case " $rp " in *" code "*|*" data "*) return 0 ;; esac
+  return 1
+}
+indextools() { "$CODE_PY" "$RUNTIME_DIR/tools/indextools.py" "$@" | tr -d '\r'; }
+# index_run <phase|->: writes .gsd/CODE_INDEX.md (the phase's directories first); prints one line
+index_run() {
+  deps_py || { echo "index: skipped (needs Python 3)"; return 0; }
+  indextools index "$ROOT" "$1" "$INDEX_LINES"
+}
+# index [--phase N]: public definitions for reuse -> .gsd/CODE_INDEX.md (no tokens)
+cmd_index() {
+  local phase=-
+  if [ -n "$(opt phase "$@")" ]; then phase="$(phase_arg "usage: index [--phase <N>]" "$@")" || exit 1; fi
+  deps_py || fail "index needs Python 3"
+  index_run "$phase"
+}
+# precheck_reuse <phase>: the "Reuse" section of PRECHECK.md (runs inside precheck_run)
+precheck_reuse() {
+  local sec st base
+  reuse_phase_on "$1" || return 0
+  if ! deps_py; then ns=$((ns + 1)); printf '## Reuse\n\n### copied: SKIP (needs Python 3)\n\n' >> "$body"; return 0; fi
+  sec="$(mktemp)"
+  base="$(code_base "$1")"; [ -n "$base" ] || base=-
+  indextools reuse "$ROOT" "$1" "$base" > "$sec"
+  st="$(head -n 1 "$sec")"
+  tail -n +2 "$sec" >> "$body"
+  case "$st" in
+    "#reuse fail "*) nf=$((nf + 1)); add_fail "FAIL reuse (${st#\#reuse fail } copy(ies) of code that existed before the phase)" ;;
+    "#reuse pass") np=$((np + 1)) ;;
+    *) ns=$((ns + 1)) ;;
+  esac
+  rm -f "$sec"
 }
 
 # deps_guard <phase>: packages added to the manifests since the phase's base (since HEAD without
@@ -2528,6 +2589,7 @@ case "$CMD" in
   deps-check) cmd_deps_check "$@" ;;
   lint) cmd_lint "$@" || exit 1 ;;
   tools) cmd_tools ;;
+  index) cmd_index "$@" ;;
   checkpoint) cmd_checkpoint "$@" ;;
   asset) cmd_asset "$@" || exit $? ;;
   report) cmd_report "$@" ;;
@@ -2543,5 +2605,5 @@ case "$CMD" in
   sync) cmd_sync ;;
   cleanup) cmd_cleanup "$@" ;;
   claude-run) cmd_claude_run "$@" ;;
-  *) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
