@@ -13,7 +13,8 @@
 > **Checkpoints (`checkpoint` or `blocked`).** Do not stop the other plans of the wave: let the
 > running subagents finish. Then run `{{PS}} checkpoint --phase {N}` (Bash: `{{SH}} checkpoint
 > --phase {N}`) and follow it: show each open checkpoint file to the user, record each answer in
-> the user's own words with `checkpoint --phase {N} --plan {n} --answer "<answer>"` (if it says to
+> the user's own words, naming the option chosen (e.g. "approved: chalk 5.3.0", "no library"), with
+> `checkpoint --phase {N} --plan {n} --answer "<answer>"` (if it says to
 > merge a branch first, merge it and run it again), then resume each answered plan **one at a
 > time, in the project** (workspace mode `inherit`): invoke `gsd-executor` with the invocation
 > prompt plus the line `continuation: .gsd/phases/{N}/{n}-CHECKPOINT.md`. Never relaunch a plan

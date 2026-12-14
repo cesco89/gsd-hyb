@@ -205,6 +205,7 @@ check_conf() {  # check_conf <file> -> prints errors
   done
   x="$(get_c plan_check.retries "$f")"; [ -z "$x" ] || in_list "$x" "0 1" || echo "plan_check.retries must be 0 or 1 (got '$x')"
   x="$(get_c deps.check "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "deps.check must be on|off (got '$x')"
+  x="$(get_c deps.auto "$f")"; [ -z "$x" ] || in_list "$x" "off dev" || echo "deps.auto must be off|dev (got '$x')"
   for m in lint typecheck test format; do
     x="$(get_c "code.$m" "$f")"; in_list "$x" "on yes true" && echo "code.$m must be auto, off or a command (got '$x')"
   done
@@ -2057,6 +2058,8 @@ deps_on() { [ "$(get_c deps.check)" = on ]; }
 deps_phase_on() { deps_on && code_profile_phase "$1"; }
 deps_py() { [ -n "$CODE_PY" ] || CODE_PY="$(check_python)"; [ -n "$CODE_PY" ]; }
 deptools() { "$CODE_PY" "$RUNTIME_DIR/tools/deptools.py" "$@" | tr -d '\r'; }
+# deps_auto: off | dev (deps.auto; dev = a Dev package of RESEARCH.md needs no checkpoint)
+deps_auto() { local a; a="$(get_c deps.auto)"; printf '%s' "${a:-off}"; }
 
 # deps_guard <phase>: packages added to the manifests since the phase's base (since HEAD without
 # BASELINE.md) that no plan declares; prints the report lines and returns 1 when there are any
@@ -2065,7 +2068,7 @@ deps_guard() {
   deps_phase_on "$1" || return 0
   deps_py || { echo "deps: not checked (needs Python 3)"; return 0; }
   base="$(code_base "$1")"; [ -n "$base" ] || base=-
-  res="$(deptools guard "$ROOT" "$1" "$base")"
+  res="$(deptools guard "$ROOT" "$1" "$base" "$(deps_auto)")"
   printf '%s\n' "$res" | tail -n +2
   [ "$(printf '%s\n' "$res" | head -n 1)" = "#guard 0" ]
 }
@@ -2078,7 +2081,7 @@ precheck_deps() {
   if ! deps_py; then ns=$((ns + 1)); printf '## Dependencies\n\n### undeclared: SKIP (needs Python 3)\n\n' >> "$body"; return 0; fi
   sec="$(mktemp)"
   base="$(code_base "$1")"; [ -n "$base" ] || base=-
-  deptools section "$ROOT" "$1" "$base" > "$sec"
+  deptools section "$ROOT" "$1" "$base" "$(deps_auto)" > "$sec"
   st="$(head -n 1 "$sec")"
   tail -n +2 "$sec" >> "$body"
   case "$st" in

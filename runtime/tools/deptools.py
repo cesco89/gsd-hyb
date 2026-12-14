@@ -8,10 +8,13 @@ contract without a model. Standard library only; git is run read-only.
       Rules for the plans not yet executed: deps: only in one wave-1 plan, every package of deps:
       in the Dependencies table of RESEARCH.md, a plan that changes a manifest or lockfile without
       deps:. One line per problem: "E<TAB><message>" (error) or "W<TAB><message>" (warning).
-  deptools.py guard <root> <phase> <base commit|->
-      Packages added to the project's manifests since the base commit (- = HEAD) that no plan of
-      the phase declares in deps:. First line "#guard <undeclared>", then the report lines.
-  deptools.py section <root> <phase> <base commit|->
+  deptools.py guard <root> <phase> <base commit|-> <off|dev>
+      Packages added to the project's manifests since the base commit (- = HEAD) that are not
+      approved. A new package is approved when a plan of the phase declares it in deps: and it is
+      in the Dependencies table of RESEARCH.md or named in a checkpoint the user answered; with
+      dev (deps.auto=dev), also when the table lists it with Dev = yes. First line
+      "#guard <not approved>", then the report lines.
+  deptools.py section <root> <phase> <base commit|-> <off|dev>
       The "Dependencies" section of PRECHECK.md. First line "#deps pass", "#deps fail <undeclared>"
       or "#deps skip", then Markdown.
   deptools.py packages <root> [<commit>]
@@ -491,6 +494,15 @@ def declared(root, phase):
 
 def research_table(root, phase):
     """Package keys of the Dependencies table(s) of RESEARCH.md; None when there is no table."""
+    rows = research_rows(root, phase)
+    return None if rows is None else set(rows)
+
+
+YES = ("yes", "y", "true", "x", "dev", "si", "s\u00ec", "\u2713")
+
+
+def research_rows(root, phase):
+    """{key: dev} of the Dependencies table(s) of RESEARCH.md; None when there is no table."""
     try:
         with open(os.path.join(phase_dir(root, phase), "RESEARCH.md"), encoding="utf-8", errors="replace") as f:
             lines = f.read().splitlines()
@@ -499,6 +511,7 @@ def research_table(root, phase):
     found = None
     inside = False
     col = None
+    dcol = None
     for line in lines:
         if re.match(r"^#{1,6}\s", line):
             inside = re.search(r"dependenc", line, re.I) is not None
@@ -516,16 +529,42 @@ def research_table(root, phase):
                 if hit:
                     col = hit[0]
                     break
+            dcol = next((i for i, c in enumerate(low) if c.strip("`* ") in ("dev", "dev?", "dev only", "dev-only")), None)
             if found is None:
-                found = set()
+                found = {}
             continue
         if all(re.match(r"^:?-{2,}:?$", c) for c in cells if c):
             continue
         if col < len(cells):
             name = strip_version(cells[col].replace("**", ""))
             if name and not name.startswith("{") and name.lower() not in ("none", "-", "n/a"):
-                found.add(norm(name))
+                dev = dcol is not None and dcol < len(cells) and cells[dcol].strip("`* ").lower() in YES
+                found[norm(name)] = found.get(norm(name), False) or dev
     return found
+
+
+def approved(root, phase):
+    """Keys of the names in the answers (## Answer, ## Earlier answers) of the phase's checkpoints."""
+    out = set()
+    d = phase_dir(root, phase)
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith("-CHECKPOINT.md"))
+    except OSError:
+        return out
+    for n in names:
+        try:
+            with open(os.path.join(d, n), encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        m = re.search(r"^## (Answer|Earlier answers)\s*$", text, re.M)
+        if not m:
+            continue
+        for tok in re.findall(r"[A-Za-z0-9@][A-Za-z0-9@/._:+-]*", text[m.start():]):
+            tok = strip_version(tok.rstrip(".:-"))
+            if tok:
+                out.add(norm(tok))
+    return out
 
 
 def plan_check(root, phase):
@@ -570,50 +609,80 @@ def plan_check(root, phase):
         print(kind + "\t" + msg)
 
 
-def new_packages(root, phase, base):
-    """(undeclared [(name, manifest)], new count, declared {key: name}, now {key: (name, manifest)})."""
+def new_packages(root, phase, base, auto):
+    """(not approved [(name, manifest, reason)], new count, auto-approved count, declared {key: name},
+    now {key: (name, manifest)})."""
     commit = base if base != "-" else "HEAD"
     before = packages(root, commit)
     now = packages(root)
     dec = declared(root, phase)
-    new = [(k, v) for k, v in sorted(now.items()) if k not in before]
-    undeclared = [v for k, v in new if not matches(dec, k)]
-    return undeclared, len(new), dec, now
+    rows = research_rows(root, phase) or {}
+    ok_user = approved(root, phase)
+    bad = []
+    nauto = 0
+    n = 0
+    for k, (name, path) in sorted(now.items()):
+        if k in before:
+            continue
+        n += 1
+        in_table = matches(rows, k)
+        if matches(dec, k) and (in_table or matches(ok_user, k)):
+            continue
+        dev = in_table and (rows.get(k) or rows.get(k.split(":")[-1], False))
+        if auto == "dev" and dev:
+            nauto += 1
+            continue
+        if not matches(dec, k):
+            why = "not in deps:"
+        else:
+            why = "in deps:, but neither in the Dependencies table of RESEARCH.md nor approved at a checkpoint"
+        bad.append((name, path, why))
+    return bad, n, nauto, dec, now
 
 
-def guard(root, phase, base):
-    undeclared, n, dec, now = new_packages(root, phase, base)
-    print("#guard %d" % len(undeclared))
-    if not undeclared:
-        print("deps: ok (%s)" % ("no new package" if n == 0 else "%d new package(s), all in deps:" % n))
+def ok_note(n, nauto):
+    if n == 0:
+        return "no new package"
+    s = "%d new package(s), all approved" % n
+    if nauto:
+        s += "; %d dev tool(s) from RESEARCH.md taken without a checkpoint (deps.auto=dev)" % nauto
+    return s
+
+
+def guard(root, phase, base, auto):
+    bad, n, nauto, dec, now = new_packages(root, phase, base, auto)
+    print("#guard %d" % len(bad))
+    if not bad:
+        print("deps: ok (%s)" % ok_note(n, nauto))
         return
-    print("deps: %d new package(s) not in the deps: of the phase's plans:" % len(undeclared))
-    for name, path in undeclared:
-        print("  - %s (%s)" % (name, path))
+    print("deps: %d new package(s) not approved:" % len(bad))
+    for name, path, why in bad:
+        print("  - %s (%s): %s" % (name, path, why))
     print("  a new package needs the user's approval: remove it and do without, or stop at a checkpoint with the options (see the profile)")
 
 
-def section(root, phase, base):
+def section(root, phase, base, auto):
     if base == "-":
         print("#deps skip")
         print("## Dependencies\n")
         print("### undeclared: SKIP (no BASELINE.md from plan-check: no base commit to compare the manifests with)\n")
         return
-    undeclared, n, dec, now = new_packages(root, phase, base)
+    bad, n, nauto, dec, now = new_packages(root, phase, base, auto)
     keys = set(now)
     missing = [p for k, p in sorted(dec.items()) if not any(k == x or x.split(":")[-1] == k for x in keys)]
-    print("#deps fail %d" % len(undeclared) if undeclared else "#deps pass")
+    print("#deps fail %d" % len(bad) if bad else "#deps pass")
     print("## Dependencies\n")
-    print("Base: commit %s (BASELINE.md). %d package(s) added to the manifests since then; %d declared in the\nplans' deps:.\n" % (base, n, len(dec)))
-    if undeclared:
-        print("### undeclared: FAIL (%d new package(s) in no plan's deps:)\n" % len(undeclared))
-        for name, path in undeclared[:20]:
-            print("- %s (%s)" % (name, path))
-        if len(undeclared) > 20:
-            print("- (+%d more)" % (len(undeclared) - 20))
+    print("Base: commit %s (BASELINE.md). %d package(s) added to the manifests since then; %d declared in the\nplans' deps:. Approved: in deps: and in RESEARCH.md's Dependencies table or a checkpoint answer%s.\n"
+          % (base, n, len(dec), "; with deps.auto=dev also a Dev = yes package of the table" if auto == "dev" else ""))
+    if bad:
+        print("### undeclared: FAIL (%d new package(s) not approved)\n" % len(bad))
+        for name, path, why in bad[:20]:
+            print("- %s (%s): %s" % (name, path, why))
+        if len(bad) > 20:
+            print("- (+%d more)" % (len(bad) - 20))
         print("")
     else:
-        print("### undeclared: PASS (%s)\n" % ("no new package" if n == 0 else "every new package is in a plan's deps:"))
+        print("### undeclared: PASS (%s)\n" % ok_note(n, nauto))
     if missing:
         print("### not installed: INFO (%d package(s) in deps: but in no manifest)\n" % len(missing))
         for p in missing:
@@ -628,10 +697,10 @@ def main(a):
         pass
     if len(a) == 3 and a[0] == "plan-check":
         plan_check(a[1], a[2])
-    elif len(a) == 4 and a[0] == "guard":
-        guard(a[1], a[2], a[3])
-    elif len(a) == 4 and a[0] == "section":
-        section(a[1], a[2], a[3])
+    elif len(a) == 5 and a[0] == "guard":
+        guard(a[1], a[2], a[3], a[4])
+    elif len(a) == 5 and a[0] == "section":
+        section(a[1], a[2], a[3], a[4])
     elif len(a) in (2, 3) and a[0] == "packages":
         for k, (name, path) in sorted(packages(a[1], a[2] if len(a) == 3 else None).items()):
             print(name + "\t" + path)

@@ -629,7 +629,7 @@ for d in "$P_PS" "$P_SH"; do
   printf -- '---\nphase: 1\nplan: 1\nwave: 1\nprofile: code\ndeps: [zod@3.23.8, "lodash", dayjs]\n---\n<task type="auto"><name>Install</name><files>package.json</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/1-PLAN.md"
   printf -- '---\nphase: 1\nplan: 2\nwave: 2\nprofile: code\ndeps:\n  - left-pad\n  - express\n---\n<task type="auto"><name>Use</name><files>src/a.js</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/2-PLAN.md"
   printf -- '---\nphase: 1\nplan: 3\nwave: 1\nprofile: code\n---\n<task type="auto"><name>Py</name><files>requirements.txt</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/3-PLAN.md"
-  printf '# Research\n\n## Dependencies Identified\n\n| Ecosystem | Package | Version | Purpose | Dev | Rejected alternative |\n|---|---|---|---|---|---|\n| npm | `zod` | 3.23.8 | validation | no | no library: about 80 lines |\n| npm | dayjs | 1.11.13 | dates | no | moment (in maintenance) |\n\n## Risks\n\n| Package | Risk |\n|---|---|\n| lodash | size |\n' > "$d/.gsd/phases/1/RESEARCH.md"
+  printf '# Research\n\n## Dependencies Identified\n\n| Ecosystem | Package | Version | Purpose | Dev | Rejected alternative |\n|---|---|---|---|---|---|\n| npm | `zod` | 3.23.8 | validation | no | no library: about 80 lines |\n| npm | dayjs | 1.11.13 | dates | no | moment (in maintenance) |\n| npm | vitest | 2.1.8 | tests | yes | jest |\n\n## Risks\n\n| Package | Risk |\n|---|---|\n| lodash | size |\n' > "$d/.gsd/phases/1/RESEARCH.md"
   (cd "$d" && git add -A && gitc commit -qm "chore: project")
 done
 step "init-config C (deps.check=on)" init-config --preset C
@@ -653,13 +653,34 @@ step "lint --phase 1 (undeclared packages)" lint --phase 1
 step "lint without a phase (no dependency guard)" lint
 step "lint-artifacts (undeclared packages)" lint-artifacts --phase 1
 step "precheck (Dependencies FAIL)" precheck --phase 1 --timeout 20
-# the user approves chalk (added to the plan's deps:); rich is dropped
+# chalk only in deps: (no research, no answer): not approved
 for d in "$P_PS" "$P_SH"; do
   sed -i 's/^deps: \[zod@3.23.8, "lodash", dayjs\]$/deps: [zod@3.23.8, "lodash", dayjs, chalk]/' "$d/.gsd/phases/1/1-PLAN.md"
   rm -f "$d/requirements.txt"
 done
-step "lint --phase 1 (all declared)" lint --phase 1
+step "lint --phase 1 (chalk self-declared)" lint --phase 1
+# the user approves chalk at a checkpoint (the answer names it)
+for d in "$P_PS" "$P_SH"; do
+  printf -- '---\nphase: 1\nplan: 1\nstatus: answered\ntype: decision\n---\n\n## CHECKPOINT REACHED\n\nOptions: chalk 5.3.0, kleur, or no library.\n\n## Answer\n\napproved: chalk 5.3.0\n' > "$d/.gsd/phases/1/1-CHECKPOINT.md"
+done
+step "lint --phase 1 (chalk approved at a checkpoint)" lint --phase 1
 step "precheck (Dependencies PASS, dayjs not installed)" precheck --phase 1 --timeout 20
+# kleur: in deps: and named in the checkpoint's options, but the answer chose chalk
+for d in "$P_PS" "$P_SH"; do
+  sed -i 's/, chalk\]$/, chalk, kleur]/' "$d/.gsd/phases/1/1-PLAN.md"
+  printf '{\n  "name": "app",\n  "dependencies": {\n    "express": "4.19.2",\n    "zod": "3.23.8",\n    "lodash": "4.17.21",\n    "chalk": "5.3.0",\n    "kleur": "4.1.5"\n  }\n}\n' > "$d/package.json"
+done
+step "lint --phase 1 (kleur only in the options)" lint --phase 1
+# a dev tool of the Dependencies table, outside deps:
+for d in "$P_PS" "$P_SH"; do
+  sed -i 's/, chalk, kleur\]$/, chalk]/' "$d/.gsd/phases/1/1-PLAN.md"
+  printf '{\n  "name": "app",\n  "dependencies": {\n    "express": "4.19.2",\n    "zod": "3.23.8",\n    "lodash": "4.17.21",\n    "chalk": "5.3.0"\n  },\n  "devDependencies": {\n    "vitest": "2.1.8"\n  }\n}\n' > "$d/package.json"
+done
+step "lint --phase 1 (dev tool, deps.auto=off)" lint --phase 1
+step "set deps.auto=always (refused)" set deps.auto=always
+step "set deps.auto=dev" set deps.auto=dev
+step "lint --phase 1 (dev tool, deps.auto=dev)" lint --phase 1
+step "precheck (dev tool taken without a checkpoint)" precheck --phase 1 --timeout 20
 step "set deps.check=off" set deps.check=off
 step "lint --phase 1 (deps off)" lint --phase 1
 

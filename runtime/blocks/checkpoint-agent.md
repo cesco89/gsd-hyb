@@ -7,7 +7,9 @@
 >    with what each costs. Do not commit this file.
 > 2. Return `status: checkpoint` (or `blocked`) and `checkpoint: <that path>` in your compact result.
 >
-> When your invocation has `continuation: <path>`: read that file before anything else. If its
+> When your invocation has `continuation: <path>`, or `.gsd/phases/<phase>/<n>-CHECKPOINT.md` exists
+> for your plan without `status: resolved` (look before any other work, even without that line),
+> it is your continuation file: read it before anything else. If its
 > `status:` is not `answered`, do no work: return `status: checkpoint` with the same path. Otherwise
 > check its commits with `git log --oneline`, do not redo those tasks, and continue from the task
 > that stopped, applying the user's answer under `## Answer`. If you stop again, rewrite the file

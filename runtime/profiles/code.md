@@ -19,7 +19,8 @@ explicit so that every role applies the same one.
 - Dependencies: first what the project already has (its manifests), then the standard library,
   only then a new package. Every new package goes in the `## Dependencies Identified` table of
   RESEARCH.md, columns `Ecosystem | Package | Version | Purpose | Dev | Rejected alternative`
-  (exact version; the rejected alternative may be "no library: about N lines"), followed by a
+  (exact version; Dev = yes only for development tools: test, lint, format, type checking; the
+  rejected alternative may be "no library: about N lines"), followed by a
   "Minimal use" note per package: the import and the calls this phase needs, for that version.
 - Never choose a package that is deprecated, archived or abandoned (no release in about 18 months
   and open security issues), or an old major version without a reason: check its registry page
@@ -62,6 +63,8 @@ explicit so that every role applies the same one.
   yourself (GSD Rule 3): it is an architectural decision (Rule 4). Stop at a checkpoint that
   gives the package and why, at least one alternative (always "no library: about N lines"), and
   what each costs. When the user approves one, add it to your plan's `deps:` before installing it.
+  Only exception: with `deps.auto=dev` in `.agents/gsd-hyb/config`, a package that RESEARCH.md's
+  Dependencies table lists with Dev = yes needs no checkpoint; install it and name it in the summary.
 - Before each task commit, lint the files you changed:
   `bash .agents/gsd-hyb/gsd-hyb.sh lint --phase <N> <files>` (PowerShell:
   `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/gsd-hyb/gsd-hyb.ps1 lint --phase <N> <files>`).

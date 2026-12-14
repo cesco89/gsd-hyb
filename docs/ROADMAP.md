@@ -364,9 +364,16 @@ package** (GSD discovery level 1) the planner may write the Dependencies table i
         two resumed plans never edit a manifest in parallel; `blocked` is handled like a
         checkpoint. Instead of the handoff, `lint-artifacts` notes pending checkpoints at the end
         of a wave and the `/resume` block runs `checkpoint --phase N`.
+      - The executor also resumes when the chat relaunches it without `continuation:`: it looks
+        for its own unresolved `<n>-CHECKPOINT.md` first (fix 2026-12-14).
+      - Guard tightened with B-c: a package in `deps:` is approved only when it is also in the
+        Dependencies table or named in a checkpoint answer (the chat records the option chosen),
+        so an executor cannot approve a package by adding it to `deps:` itself. New key
+        `deps.auto=off|dev` (off in the presets; the bench decides): `dev` lets the executor take
+        a Dev = yes package of the table without a checkpoint.
       - Implemented 2026-12-14: parity scenario 9 (22 steps: checkpoint command, refusal and
         continuation prompt via `GSD_HYB_DRY_RUN`, unmerged branch, precheck, a file without
-        frontmatter); full parity 193/193. The Gemini path and the worktree merge are checked in the
+        frontmatter); full parity 193/193, then 200/200 with the fixes below. The Gemini path and the worktree merge are checked in the
         IDE run (2.2).
 - [ ] **B-b** `deps-check`: each row of the Dependencies table against its public registry (npm,
       PyPI, crates.io, Go proxy, Packagist, RubyGems, NuGet, Maven Central, pub.dev, Hex) and
@@ -412,14 +419,21 @@ the harness.
 | v1.2 balanced | 2 | does 7b improve consistency and quality? |
 | v1.2 economy | 2 | does economy + 7b match balanced (savings)? |
 | v1.2 quality | 1 | are refactor and the `pro` verifier worth their cost? (repeat only if borderline) |
+| v1.2 balanced, `deps.auto=dev` | 1 (2 if borderline) | does auto-approving the Dev tools of RESEARCH.md save checkpoints without letting in a package that should have been asked? (added 2026-12-14) |
+
+- Task design for the deps rows: phase 1 starts from a project without a test runner or linter,
+  so research picks the toolchain (Dev = yes rows), and its plans leave one dev tool out of
+  `deps:` (e.g. a types package), so the executor meets it; phase 2 needs one package nobody
+  planned, so a real checkpoint happens in every variant.
 
 - Metrics, all by scripts: hidden tests, planted defects caught, gap closures, escalations,
-  dependency checkpoints (a measure of research quality); duplicates, new lint problems,
+  dependency checkpoints (a measure of research quality), packages taken by `deps.auto=dev` and
+  how many of them were not development tools (must be 0); duplicates, new lint problems,
   undeclared dependencies, long functions; Claude list USD, Gemini quota (5 h and week), number
   of calls.
 - Decision rules written **before** the runs (as in 2a), e.g. "economy + 7b replaces balanced if
   it loses at most 1 hidden test, has no more duplicates and costs at least 30% less".
-- Estimate: 14 IDE cycles, ~11–16 USD Claude list price, ~6–10% of the weekly Gemini quota.
+- Estimate: 16 IDE cycles, ~12–18 USD Claude list price, ~7–11% of the weekly Gemini quota.
   Calibrate list USD against the Claude Pro weekly percentage during the `quality` IDE run.
 - After the matrix: decide whether more runs are needed (more repeats, a third phase, more variants).
 

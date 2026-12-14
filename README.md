@@ -702,8 +702,8 @@ off) gsd-hyb checks that contract without a model, for plans with the `code` or 
 | Research | researcher | Existing dependencies first, then the standard library, then a new package. Every new package goes in the `## Dependencies Identified` table of `RESEARCH.md` (`Ecosystem \| Package \| Version \| Purpose \| Dev \| Rejected alternative`), with a "Minimal use" note; no deprecated, archived or abandoned package. A new project without a test runner, linter or formatter gets a "Toolchain" section. For one well-known package the planner may write the table itself |
 | Planning | planner | One wave-1 plan lists the new packages in its frontmatter, `deps: [zod, dayjs]`. Its first task installs them, writes the configs of new tools and runs `set code.test=<command>` (and the other `code.*` keys) for the toolchain |
 | `plan-check` | script | Errors: `deps:` in more than one plan or outside wave 1; a package of `deps:` not in the Dependencies table. Warnings: a package already installed; a plan that changes a manifest or lockfile without `deps:` |
-| Execution | executor | Installs only what `deps:` lists. Any other package is an architectural decision (GSD Rule 4, not Rule 3): it stops at a checkpoint with the package, the reason and the alternatives, always including "no library". A package you approve is added to the plan's `deps:` |
-| `lint --phase N`, end of each wave, `precheck` | script | Compares the project's manifests with the phase's base commit (BASELINE.md): a package added to a manifest but in no plan's `deps:` is reported; in PRECHECK.md it is a FAIL and a gap for the verifier. A package in `deps:` that was never installed is listed as information |
+| Execution | executor | Installs only what `deps:` lists. Any other package is an architectural decision (GSD Rule 4, not Rule 3): it stops at a checkpoint with the package, the reason and the alternatives, always including "no library". A package you approve is added to the plan's `deps:`. With `deps.auto=dev`, a package the Dependencies table lists with Dev = yes (test, lint, format, type tools) needs no checkpoint |
+| `lint --phase N`, end of each wave, `precheck` | script | Compares the project's manifests with the phase's base commit (BASELINE.md). A new package is approved when it is in a plan's `deps:` **and** in the Dependencies table or named in a checkpoint answer (so `deps:` alone, written by the executor, is not enough), or, with `deps.auto=dev`, when the table lists it with Dev = yes. Any other new package is reported; in PRECHECK.md it is a FAIL and a gap for the verifier. A package in `deps:` that was never installed is listed as information |
 
 Manifests read (anywhere in the repository): `package.json`, `requirements*.txt`, `pyproject.toml`,
 `Pipfile`, `go.mod` (direct requirements only), `Cargo.toml`, `composer.json`, `Gemfile`,
@@ -857,7 +857,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 
 Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries` (`0|1`),
 `acceptance` (`on|off`), `reviewer` (`off|all|<profiles>`), `artist` (`on|off`), `artist.model` (`flash|pro|inherit`), `acceptance.model`, `reviewer.model` (and `.effort`),
-`code.lint`, `code.typecheck`, `code.test`, `code.format` (`auto|off|<command>`), `deps.check` (`on|off`),
+`code.lint`, `code.typecheck`, `code.test`, `code.format` (`auto|off|<command>`), `deps.check` (`on|off`), `deps.auto` (`off|dev`),
 `project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
 `chat.recommended`, `gemini.alias.{flash,pro,inherit}`, `claude.billing`,
 `claude.max_budget_usd`, `gemini.billing`, `claude.permission.readonly`,

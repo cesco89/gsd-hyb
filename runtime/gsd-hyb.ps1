@@ -300,6 +300,7 @@ function Test-Conf($conf) {
     }
     $x = Get-C $conf "plan_check.retries"; if ($x -ne "" -and @("0", "1") -cnotcontains $x) { $err += "plan_check.retries must be 0 or 1 (got '$x')" }
     $x = Get-C $conf "deps.check"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "deps.check must be on|off (got '$x')" }
+    $x = Get-C $conf "deps.auto"; if ($x -ne "" -and @("off", "dev") -cnotcontains $x) { $err += "deps.auto must be off|dev (got '$x')" }
     foreach ($m in @("lint", "typecheck", "test", "format")) {
         $x = Get-C $conf "code.$m"; if (@("on", "yes", "true") -ccontains $x) { $err += "code.$m must be auto, off or a command (got '$x')" }
     }
@@ -1884,7 +1885,7 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
         if (-not (Test-DepsPy)) { $st.s++; [void]$body.Append("## Dependencies$nl$nl### undeclared: SKIP (needs Python 3)$nl$nl") }
         else {
             $base = Get-CodeBase $phase; if ($base -eq "") { $base = "-" }
-            $raw = Invoke-PyTool $script:CodePy "deptools.py" @("section", $Root, $phase, $base) -Raw
+            $raw = Invoke-PyTool $script:CodePy "deptools.py" @("section", $Root, $phase, $base, (Get-DepsAuto $conf)) -Raw
             $i = $raw.IndexOf("`n"); $s0 = $raw
             if ($i -ge 0) { $s0 = $raw.Substring(0, $i); [void]$body.Append($raw.Substring($i + 1)) }
             if ($s0.StartsWith("#deps fail ")) { $st.f++; $script:fails += "  - FAIL deps ($($s0.Substring(11)) undeclared package(s))" }
@@ -2502,13 +2503,15 @@ function Test-DepsPy {
     return ($script:CodePy -ne "")
 }
 function Invoke-DepTool([string[]]$toolArgs) { return @(Invoke-PyTool $script:CodePy "deptools.py" $toolArgs) }
+# off | dev (deps.auto; dev = a Dev package of RESEARCH.md needs no checkpoint)
+function Get-DepsAuto($conf) { $a = Get-C $conf "deps.auto"; if ($a -eq "") { return "off" } return $a }
 # packages added to the manifests since the phase's base (since HEAD without BASELINE.md) that no
 # plan declares: @{ lines; ok }
 function Invoke-DepsGuard($conf, [string]$phase) {
     if (-not (Test-DepsPhase $conf $phase)) { return @{ lines = @(); ok = $true } }
     if (-not (Test-DepsPy)) { return @{ lines = @("deps: not checked (needs Python 3)"); ok = $true } }
     $base = Get-CodeBase $phase; if ($base -eq "") { $base = "-" }
-    $r = @(Invoke-DepTool @("guard", $Root, $phase, $base))
+    $r = @(Invoke-DepTool @("guard", $Root, $phase, $base, (Get-DepsAuto $conf)))
     $first = ""; if ($r.Count -gt 0) { $first = $r[0] }
     return @{ lines = @($r | Select-Object -Skip 1); ok = ($first -ceq "#guard 0") }
 }

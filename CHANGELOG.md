@@ -53,7 +53,12 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   Gemini executor gets `continuation: <file>` and an agent block for it. Other plans of the wave
   finish first; resumed plans run one at a time in the project. `precheck` fails on an
   unresolved checkpoint and lists the answers of resolved ones; `lint-artifacts` notes pending
-  ones; `/resume` checks them.
+  ones; `/resume` checks them. An executor relaunched without `continuation:` still finds its
+  unresolved checkpoint file and continues from it.
+- The dependency guard approves a package in `deps:` only when it is also in the Dependencies
+  table of RESEARCH.md or named in a checkpoint answer. New key `deps.auto=off|dev` (off in the
+  presets): `dev` lets the executor add a package the table lists with Dev = yes without a
+  checkpoint.
 - Clean-code rules in the `code` and `data` profiles: only what the task needs, plain code, reuse
   before extracting, no rule suppression without a reason; the reviewer looks for dead code and
   needless abstractions.

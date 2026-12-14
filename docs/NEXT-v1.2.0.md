@@ -68,7 +68,7 @@ parity scenario; show the plan of each step and wait for approval before startin
 
 Step A is done (2026-12-14; parity 158/158). Step B-a is done (2026-12-14; parity 171/171):
 role rules, `deps:`, plan-check rules and the manifest guard (`runtime/tools/deptools.py`, key
-`deps.check`). Step B-c is done (2026-12-14; parity 193/193): checkpoints resume the same way on
+`deps.check`). Step B-c is done (2026-12-14; parity 200/200 with the follow-up: resume without `continuation:`, stricter guard, `deps.auto=off|dev`): checkpoints resume the same way on
 both engines (`checkpoint` subcommand, `<n>-CHECKPOINT.md`). Next: step B-b (`deps-check`: registries and OSV.dev, offline fixtures via
 `GSD_HYB_REGISTRY_FILE`; ask about quota before the one Haiku call that checks WebSearch/WebFetch
 for the Claude researcher). gsd-hyb never installs or chooses tools.

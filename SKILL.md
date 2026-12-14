@@ -165,7 +165,9 @@ needs Python 3 to detect; without it, tell the user to install it or give the co
 
 Dependencies, in the same message: with `deps.check=on` (default) new packages are chosen in
 research and declared by one wave-1 plan (`deps:`); the executor stops and asks before adding any
-other package, and a package added without approval fails the phase's precheck. A config without
+other package, and a package added without approval fails the phase's precheck.
+`deps.auto=dev` lets the executor add, without asking, the development tools (Dev = yes) that
+research already listed; it stays `off` unless the user asks. A config without
 the key (1.1 and older) runs no dependency checks: on re-apply, offer `HYB set deps.check=on`.
 
 ### 4. Proposal: preset C (default)
