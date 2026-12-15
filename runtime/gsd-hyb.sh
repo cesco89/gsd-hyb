@@ -806,6 +806,8 @@ EOF
       print_rec "$rec" "$name"
       kept="$kept
   kept $name -> $reasons"; continue; fi
+    # the environment links precheck made: removed first, never followed
+    if [ $dry -eq 0 ]; then [ -n "$CODE_PY" ] || CODE_PY="$(check_python)"; [ -z "$CODE_PY" ] || codetools envunlink "$p"; fi
     # size in bytes, as PowerShell counts it (du would count disk blocks)
     kb="$(find "$p" -type f -exec wc -c {} + 2>/dev/null | awk '$2 != "total" { s += $1 } END { printf "%d", s }')"; kb="${kb:-0}"
     if [ $dry -eq 1 ]; then awk -v n="$name" -v k="$kb" 'BEGIN { printf "would remove %s (%.1f MB)\n", n, k / 1048576 }'
@@ -1411,6 +1413,7 @@ precheck_run() {
   local np=0 nf=0 nm=0 ns=0 have=0 fails="" profs="" p d chk checks="" commit py psh tf rel rels ext probs cnt rels_now
   md="$(mktemp)"; body="$(mktemp)"; tmp="$(mktemp)"; out="$(mktemp)"
   commit="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)"; commit="${commit:-none}"
+  env_link
   add_fail() { fails="${fails}  - $1
 "; }
   # result section of one command: status line, command, output tail
@@ -1737,8 +1740,18 @@ CODE_PY=""; CODE_DET=""
 # code_keys: true when the config has a code.* key (a gsd-hyb 1.1 config has none: tools off)
 code_keys() { local k; for k in $CODE_KINDS; do has_key "code.$k" && return 0; done; return 1; }
 codetools() { "$CODE_PY" "$RUNTIME_DIR/tools/codetools.py" "$@" | tr -d '\r'; }
+# env_link: in an Antigravity subagent worktree, link the project's ignored environment folders
+# (.venv, venv, node_modules), which Antigravity does not copy, so the project's tools run (once)
+ENV_LINKED=""
+env_link() {
+  [ -z "$ENV_LINKED" ] || return 0; ENV_LINKED=1
+  [ -n "$CODE_PY" ] || CODE_PY="$(check_python)"
+  [ -n "$CODE_PY" ] || return 0
+  codetools envlink "$ROOT" "$(winpath "$HOME/.gemini/antigravity/worktrees")" >&2
+}
 # code_init: find Python and detect the project's tools once per run
 code_init() {
+  env_link
   [ -n "$CODE_PY" ] || CODE_PY="$(check_python)"
   if [ -n "$CODE_PY" ] && [ -z "$CODE_DET" ]; then CODE_DET="$(codetools detect "$ROOT" "$CODE_PY")"; fi
   return 0

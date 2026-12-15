@@ -24,6 +24,9 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
     `.gsd/`, e.g. a project-wide `ruff check .` reaching gsd-hyb's Python tools) never fail
     `lint` or `precheck`: `lint` says ok, `precheck` writes INFO, both with a hint to exclude
     those folders from the linter.
+  - In an Antigravity subagent worktree, `precheck` and `lint` link the project's `.venv`, `venv`
+    and `node_modules` into it first (Antigravity does not copy ignored folders): a junction on
+    Windows, a symlink elsewhere. `cleanup` removes the links before the worktree.
   - `code.format`: at the end of each wave (`lint-artifacts`) the formatter runs on the phase's
     changed files that have no uncommitted changes and commits `style(phase-N)`. `auto` runs it
     only when the project has its own formatter config (`gofmt` for Go needs none).

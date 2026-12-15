@@ -23,10 +23,22 @@ Standard library only.
       linter or type checker rule: "<file>:<line>: <text>".
   codetools.py format-files <command> <files file>
       The listed files the formatter accepts (by extension, for the formatters it knows).
+  codetools.py envlink <root> <worktrees root>
+      Only when root is a git worktree under <worktrees root> (an Antigravity subagent's): links
+      the environment folders git ignores (.venv, venv, node_modules) from the project's main
+      worktree, which Antigravity does not copy, so the project's tools run there too. A junction
+      on Windows (no admin rights needed), a symlink elsewhere (then also excluded in
+      .git/info/exclude). One line per link: "env: <name> linked from <main worktree>".
+  codetools.py envunlink <worktree>
+      Removes those links (never what they point to), before the worktree is removed.
+
+The env subcommands are the only ones that change files (links only) or run git (read-only).
 """
 import json
 import os
 import re
+import stat
+import subprocess
 import sys
 from collections import Counter
 
@@ -498,6 +510,73 @@ def format_files(cmd, files_path):
             print(r)
 
 
+# ---- environment folders in subagent worktrees
+
+ENV_DIRS = (".venv", "venv", "node_modules")
+
+
+def norm_abs(p):
+    return os.path.normcase(os.path.abspath(p)).rstrip("\\/")
+
+
+def is_link(p):
+    """True for a symlink or a Windows junction (any reparse point)."""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)
+
+
+def envlink(root, ag):
+    r = norm_abs(root)
+    if not r.startswith(norm_abs(ag) + os.sep):
+        return
+    try:
+        out = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                             capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return
+    if not out or os.path.basename(out.rstrip("\\/")) != ".git":
+        return
+    main = os.path.dirname(out.rstrip("\\/"))
+    if norm_abs(main) == r:
+        return
+    for name in ENV_DIRS:
+        src, dst = os.path.join(main, name), os.path.join(root, name)
+        if not os.path.isdir(src) or os.path.lexists(dst):
+            continue
+        try:
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(os.path.abspath(src), os.path.abspath(dst))
+            else:
+                os.symlink(os.path.abspath(src), dst, target_is_directory=True)
+                # git matches "name/" patterns only on real folders: keep the link out of commits
+                ex = os.path.join(out, "info", "exclude")
+                os.makedirs(os.path.dirname(ex), exist_ok=True)
+                old = read(os.path.dirname(ex), "exclude") or ""
+                if "/" + name not in old.splitlines():
+                    with open(ex, "a", encoding="utf-8") as f:
+                        f.write(("" if old.endswith("\n") or not old else "\n") + "/" + name + "\n")
+            print("env: %s linked from %s" % (name, main.replace("\\", "/")))
+        except OSError as e:
+            print("env: could not link %s (%s)" % (name, e))
+
+
+def envunlink(wt):
+    for name in ENV_DIRS:
+        p = os.path.join(wt, name)
+        if is_link(p):
+            try:
+                os.rmdir(p) if os.name == "nt" else os.unlink(p)
+            except OSError:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+
+
 def main(a):
     try:
         sys.stdout.reconfigure(encoding="utf-8", newline="\n")
@@ -514,8 +593,12 @@ def main(a):
         suppressions(a[1], a[2], a[3])
     elif len(a) == 3 and a[0] == "format-files":
         format_files(a[1], a[2])
+    elif len(a) == 3 and a[0] == "envlink":
+        envlink(a[1], a[2])
+    elif len(a) == 2 and a[0] == "envunlink":
+        envunlink(a[1])
     else:
-        print("usage: codetools.py detect|problems|compare|suppressions|format-files ... (see the file's docstring)")
+        print("usage: codetools.py detect|problems|compare|suppressions|format-files|envlink|envunlink ... (see the file's docstring)")
         return 2
     return 0
 

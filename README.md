@@ -571,7 +571,15 @@ native subagents. Check your quota or billing page after the first runs.
 
 Antigravity creates a git worktree for **every** subagent, even in `share` mode, under
 `~/.gemini/antigravity/worktrees/<conversation>/subagent-…`. It copies the project's uncommitted
-and ignored files into it and never removes it. A subagent sometimes writes its report only there.
+files into it, but not the environment folders git ignores (`.venv`, `node_modules`), and never
+removes it. A subagent sometimes writes its report only there.
+
+**Environment folders.** Inside such a worktree, `precheck` and `lint` first link the project's
+`.venv`, `venv` and `node_modules` into it (a directory junction on Windows, which needs no admin
+rights; a symlink elsewhere, also listed in `.git/info/exclude`). Without them the project's test
+suite and linter cannot run there: in a real run every `.venv/...` command of the verifier failed
+with exit 127. Only missing folders are linked, and `cleanup` removes the links (never what they
+point to) before it removes the worktree.
 
 **`sync`** brings `.gsd/` artifacts into the project:
 - a file missing in the project is copied;

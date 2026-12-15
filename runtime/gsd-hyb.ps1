@@ -1171,6 +1171,11 @@ function Invoke-Cleanup {
         foreach ($c in $sync.copied) { if ($reasons.Count -gt 0) { Write-Host "  recovered $c from $name" } }
         foreach ($c in $sync.updated) { if ($reasons.Count -gt 0) { Write-Host "  updated $c from $name (previous in .gsd-hyb/sync-backup/$stamp/)" } }
         if ($reasons.Count -gt 0) { $kept += "$name -> $($reasons -join '; ')"; continue }
+        # the environment links precheck made: removed first, never followed
+        if (-not $dry) {
+            if ($null -eq $script:CodePy -or $script:CodePy -eq "") { $script:CodePy = Get-CheckPython }
+            if ($script:CodePy -ne "") { Invoke-CodeTool @("envunlink", $wt.path) | Out-Null }
+        }
         $size = (Get-ChildItem -Recurse -File -Force $wt.path -ErrorAction SilentlyContinue | Measure-Object -Sum Length).Sum
         if ($dry) { Write-Host (Format-Inv "would remove {0} ({1:0.0} MB)" $name ($size / 1MB)); $removed++; $freed += $size; continue }
         $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
@@ -1823,6 +1828,7 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
     $st = @{ p = 0; f = 0; m = 0; s = 0 }; $fails = @()
     $body = New-Object System.Text.StringBuilder
     $commit = @(Get-GitLines $Root @("rev-parse", "--short", "HEAD")); $commit = if ($commit.Count -gt 0) { $commit[0] } else { "none" }
+    Invoke-EnvLink
     $bash = Get-CheckBash
     $shellLabel = if ($bash) { "bash" } else { "powershell" }
     $shellExe = if ($bash) { $bash } else { (Get-CheckPowerShell) }
@@ -2246,8 +2252,20 @@ function Invoke-PyTool([string]$py, [string]$tool, [string[]]$toolArgs, [switch]
     return @((($so.Result + $se.Result) -replace "`r", "") -split "`n" | Where-Object { $_ -ne "" })
 }
 function Invoke-CodeTool([string[]]$toolArgs) { return @(Invoke-PyTool $script:CodePy "codetools.py" $toolArgs) }
+# in an Antigravity subagent worktree, link the project's ignored environment folders (.venv, venv,
+# node_modules), which Antigravity does not copy, so the project's tools run (once per run)
+$script:EnvLinked = $false
+function Invoke-EnvLink {
+    if ($script:EnvLinked) { return }
+    $script:EnvLinked = $true
+    if ($null -eq $script:CodePy -or $script:CodePy -eq "") { $script:CodePy = Get-CheckPython }
+    if ($script:CodePy -eq "") { return }
+    $ag = [IO.Path]::GetFullPath((Join-Path $HOME ".gemini/antigravity/worktrees"))
+    foreach ($l in (Invoke-CodeTool @("envlink", $Root, $ag))) { [Console]::Error.WriteLine($l) }
+}
 # find Python and detect the project's tools once per run
 function Initialize-Code {
+    Invoke-EnvLink
     if ($null -eq $script:CodePy -or $script:CodePy -eq "") { $script:CodePy = Get-CheckPython }
     if ($script:CodePy -ne "" -and $script:CodeDet.Count -eq 0) { $script:CodeDet = @(Invoke-CodeTool @("detect", $Root, $script:CodePy)) }
 }
