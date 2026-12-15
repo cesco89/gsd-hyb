@@ -16,7 +16,7 @@ Standard library only.
       without positions and numbers>", so a problem keeps its key when the code around it moves.
   codetools.py compare <root> <output file> <files file|-> <baseline file|-> <section>
       The problems of the output in the listed files (- = every file) that are not in the section
-      of the baseline (counted per key). First line "#compare <total> <in files> <new> <old>",
+      of the baseline (counted per key). First line "#compare <total> <in files> <new> <old> <gsd>"
       then one line per new problem.
   codetools.py suppressions <root> <diff file> <untracked list file>
       Lines added in the diff (git diff -U0), or present in the untracked files, that silence a
@@ -310,6 +310,20 @@ STYLISH = re.compile(r"^\s+(\d+):(\d+)\s+(.*)$")
 
 def rel_path(root, p):
     """The project-relative path of p ("/" separators), or "" when p is not a file of the project."""
+    p = norm_path(root, p)
+    if not p or p.startswith(SKIP_DIRS):
+        return ""
+    return p if os.path.isfile(os.path.join(root, p)) else ""
+
+
+def gsd_path(root, p):
+    """True when p is a file under GSD's or gsd-hyb's own folders (.agents/, .gsd/, ...)."""
+    p = norm_path(root, p)
+    return bool(p) and p.startswith(SKIP_DIRS) and os.path.isfile(os.path.join(root, p))
+
+
+def norm_path(root, p):
+    """p relative to root with "/" separators, or "" when it is outside root."""
     p = p.replace("\\", "/")
     m = re.match(r"^/([a-zA-Z])/(.*)$", p)  # Git Bash style /c/Users/...
     if m and os.name == "nt":
@@ -324,9 +338,7 @@ def rel_path(root, p):
             return ""
     while p.startswith("./"):
         p = p[2:]
-    if not p or p.startswith(SKIP_DIRS):
-        return ""
-    return p if os.path.isfile(os.path.join(root, p)) else ""
+    return p
 
 
 def norm_msg(m):
@@ -335,8 +347,12 @@ def norm_msg(m):
     return m
 
 
-def problems(root, path):
-    """[(file, key, line)] for every problem tied to a project file."""
+GSD_FILE = "\0gsd"  # problems() state: the stylish lines that follow belong to a GSD file
+
+
+def problems(root, path, gsd=None):
+    """[(file, key, line)] for every problem tied to a project file. gsd, a list, gets one item per
+    problem tied to a file of GSD or gsd-hyb (they are not the project's)."""
     with open(path, encoding="utf-8", errors="replace") as f:
         text = f.read()
     out = []
@@ -352,6 +368,11 @@ def problems(root, path):
             if r:
                 hit = (m, r)
                 break
+        if not hit and any(gsd_path(root, m.group(1)) for m in LOC.finditer(line)):
+            if gsd is not None:
+                gsd.append(line)
+            current = ""
+            continue
         if hit:
             m, r = hit
             msg = line[:m.start()] + " " + line[m.end():]
@@ -362,8 +383,14 @@ def problems(root, path):
         if r:  # eslint "stylish": the file on its own line, then "  line:col  message" lines
             current = r
             continue
+        if gsd_path(root, line.strip()):
+            current = GSD_FILE
+            continue
         m = STYLISH.match(line)
-        if current and m:
+        if current == GSD_FILE:
+            if m and gsd is not None:
+                gsd.append(line)
+        elif current and m:
             out.append((current, current + "\t" + norm_msg(m.group(3)), "%s:%s:%s: %s" % (current, m.group(1), m.group(2), re.sub(r"\s+", " ", m.group(3)).strip())))
     return out
 
@@ -396,7 +423,8 @@ def read_list(path):
 
 
 def compare(root, path, files_path, base_path, section):
-    probs = problems(root, path)
+    gsd = []
+    probs = problems(root, path, gsd)
     files = read_list(files_path)
     base = baseline_keys(base_path, section)
     new, inside, old = [], 0, 0
@@ -409,7 +437,7 @@ def compare(root, path, files_path, base_path, section):
             old += 1
         else:
             new.append(line)
-    print("#compare %d %d %d %d" % (len(probs), inside, len(new), old))
+    print("#compare %d %d %d %d %d" % (len(probs), inside, len(new), old, len(gsd)))
     for l in new:
         print(l)
 

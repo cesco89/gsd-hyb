@@ -1862,7 +1862,7 @@ precheck_code() {
     case "$kind:$rc" in test:*|*:0|*:124|*:127) emit_run "$kind" "$cmd" "$rc" "$out"; continue ;; esac
     if [ -n "$base" ]; then codetools compare "$ROOT" "$out" "$filesf" "$bfile" "$kind" > "$cmpf"
     else codetools compare "$ROOT" "$out" "$filesf" - "$kind" > "$cmpf"; fi
-    read -r _ tot inb nnew old < "$cmpf"
+    read -r _ tot inb nnew old ngsd < "$cmpf"
     if [ "${nnew:-0}" -gt 0 ]; then
       nf=$((nf + 1)); add_fail "FAIL $kind ($nnew new problem(s))"
       { printf '### %s: FAIL (%s new problem(s) in the changed files, exit %s)\n\n~~~~\n%s\n~~~~\n\n' "$kind" "$nnew" "$rc" "$cmd"
@@ -1871,6 +1871,8 @@ precheck_code() {
         printf '\n'; } >> "$body"
     elif [ "${tot:-0}" -gt 0 ]; then
       printf '### %s: INFO (exit %s, but no new problem in the changed files: %s problem(s) in other files or\nalready at the base)\n\n~~~~\n%s\n~~~~\n\n' "$kind" "$rc" "$tot" "$cmd" >> "$body"
+    elif [ "${ngsd:-0}" -gt 0 ]; then
+      printf '### %s: INFO (exit %s, but its %s problem(s) are all in GSD and gsd-hyb files: exclude\n.agent/, .agents/, .gemini/ and .gsd/ from the %s)\n\n~~~~\n%s\n~~~~\n\n' "$kind" "$rc" "$ngsd" "$kind" "$cmd" >> "$body"
     else
       bexit="$(front_value "$bfile" "${kind}_exit")"
       if [ -n "$base" ] && [ -n "$bexit" ] && [ "$bexit" != 0 ]; then
@@ -1977,12 +1979,13 @@ lint_code() {
       127) echo "$kind: NOT A COMMAND (exit 127): $cmd"; out_tail "$out" 3 | sed 's/^/  /'; bad=1; continue ;;
     esac
     codetools compare "$ROOT" "$out" "$filesf" "$bfile" "$kind" > "$cmpf"
-    read -r _ tot inb nnew old < "$cmpf"
+    read -r _ tot inb nnew old ngsd < "$cmpf"
     if [ "${nnew:-0}" -gt 0 ]; then
       bad=1; echo "$kind: $nnew $lab in $nfl file(s) ($cmd)"
       sed -n '2,31p' "$cmpf" | sed 's/^/  /'
       [ "$nnew" -gt 30 ] && echo "  (+$((nnew - 30)) more)"
     elif [ "${tot:-0}" -gt 0 ]; then echo "$kind: ok in $nfl file(s) ($tot problem(s) in other files or from before the phase)"
+    elif [ "${ngsd:-0}" -gt 0 ]; then echo "$kind: ok in $nfl file(s) ($ngsd problem(s) only in GSD and gsd-hyb files: exclude .agent/, .agents/, .gemini/ and .gsd/ from the $kind)"
     else bad=1; echo "$kind: FAIL (exit $rc), no problem names a project file; last lines:"; out_tail "$out" 5 | sed 's/^/  /'; fi
   done
   rm -f "$filesf" "$out" "$cmpf"

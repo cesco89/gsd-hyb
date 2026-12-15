@@ -597,6 +597,14 @@ step "lint-artifacts (nothing left to format)" lint-artifacts --phase 1
 step "plan-check keeps the baseline" plan-check --phase 1
 step "set code.format=off" set code.format=off
 step "lint-artifacts (format off)" lint-artifacts --phase 1
+# the linter also walks gsd-hyb's own files (installed by apply): those problems are not the project's
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.agents/gsd-hyb/tools"; printf 'X = 1\n' > "$d/.agents/gsd-hyb/tools/codetools.py"; printf 'Y = 1\n' > "$d/.agents/gsd-hyb/tools/asset.py"
+  printf '.agents\\gsd-hyb\\tools\\codetools.py:12:5: E501 Line too long (110 > 100)\n.agents/gsd-hyb/tools/asset.py:3:1: F401 unused\nFound 2 errors.\n' > "$d/tools/lint.out"
+done
+step "lint --phase 1 (problems only in gsd-hyb files)" lint --phase 1
+step "lint src/b.py (problems only in gsd-hyb files)" lint src/b.py
+step "precheck (problems only in gsd-hyb files)" precheck --phase 1 --timeout 20
 # detection in other ecosystems (config files only; nothing runs)
 step "set the code tools back to auto" set code.lint=auto code.typecheck=auto code.test=auto code.format=auto
 for d in "$P_PS" "$P_SH"; do rm -f "$d/pyproject.toml"; done

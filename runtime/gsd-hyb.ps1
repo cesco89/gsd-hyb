@@ -1955,8 +1955,8 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
             $bf = "-"; if ($base -ne "") { $bf = $bfile }
             $cmp = @(Invoke-CodeTool @("compare", $Root, $outf, $filesf, $bf, $kind))
             Remove-Item -Force -LiteralPath $outf -ErrorAction SilentlyContinue
-            $tot = 0; $nnew = 0
-            if ($cmp.Count -gt 0 -and $cmp[0] -match '^#compare (\d+) (\d+) (\d+) (\d+)') { $tot = [int]$Matches[1]; $nnew = [int]$Matches[3] }
+            $tot = 0; $nnew = 0; $ngsd = 0
+            if ($cmp.Count -gt 0 -and $cmp[0] -match '^#compare (\d+) (\d+) (\d+) (\d+)(?: (\d+))?') { $tot = [int]$Matches[1]; $nnew = [int]$Matches[3]; if ($Matches[5]) { $ngsd = [int]$Matches[5] } }
             if ($nnew -gt 0) {
                 $st.f++; $script:fails += "  - FAIL $kind ($nnew new problem(s))"
                 [void]$body.Append("### ${kind}: FAIL ($nnew new problem(s) in the changed files, exit $($res.code))$nl$nl~~~~$nl$($rc.cmd)$nl~~~~$nl$nl")
@@ -1965,6 +1965,8 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
                 [void]$body.Append($nl)
             } elseif ($tot -gt 0) {
                 [void]$body.Append("### ${kind}: INFO (exit $($res.code), but no new problem in the changed files: $tot problem(s) in other files or${nl}already at the base)$nl$nl~~~~$nl$($rc.cmd)$nl~~~~$nl$nl")
+            } elseif ($ngsd -gt 0) {
+                [void]$body.Append("### ${kind}: INFO (exit $($res.code), but its $ngsd problem(s) are all in GSD and gsd-hyb files: exclude${nl}.agent/, .agents/, .gemini/ and .gsd/ from the $kind)$nl$nl~~~~$nl$($rc.cmd)$nl~~~~$nl$nl")
             } else {
                 $bexit = Get-FrontValue $bfile "${kind}_exit"
                 if ($base -ne "" -and $bexit -ne "" -and $bexit -cne "0") {
@@ -2445,13 +2447,14 @@ function Invoke-LintCode($conf, [string]$phase, $given) {
         $outf = New-TempFile $res.out
         $cmp = @(Invoke-CodeTool @("compare", $Root, $outf, $filesf, $bfile, $kind))
         Remove-Item -Force -LiteralPath $outf -ErrorAction SilentlyContinue
-        $tot = 0; $nnew = 0
-        if ($cmp.Count -gt 0 -and $cmp[0] -match '^#compare (\d+) (\d+) (\d+) (\d+)') { $tot = [int]$Matches[1]; $nnew = [int]$Matches[3] }
+        $tot = 0; $nnew = 0; $ngsd = 0
+        if ($cmp.Count -gt 0 -and $cmp[0] -match '^#compare (\d+) (\d+) (\d+) (\d+)(?: (\d+))?') { $tot = [int]$Matches[1]; $nnew = [int]$Matches[3]; if ($Matches[5]) { $ngsd = [int]$Matches[5] } }
         if ($nnew -gt 0) {
             $bad = $true; Write-Host "${kind}: $nnew $lab in $($fl.Count) file(s) ($($r.cmd))"
             foreach ($x in @($cmp | Select-Object -Skip 1 -First 30)) { Write-Host "  $x" }
             if ($nnew -gt 30) { Write-Host "  (+$($nnew - 30) more)" }
         } elseif ($tot -gt 0) { Write-Host "${kind}: ok in $($fl.Count) file(s) ($tot problem(s) in other files or from before the phase)" }
+        elseif ($ngsd -gt 0) { Write-Host "${kind}: ok in $($fl.Count) file(s) ($ngsd problem(s) only in GSD and gsd-hyb files: exclude .agent/, .agents/, .gemini/ and .gsd/ from the $kind)" }
         else {
             $bad = $true; Write-Host "${kind}: FAIL (exit $($res.code)), no problem names a project file; last lines:"
             foreach ($x in (Get-OutTail $res.out 5)) { Write-Host "  $x" }
