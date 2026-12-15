@@ -716,6 +716,20 @@ in_head() {
   [ -n "$h" ] && [ "$h" = "$m" ]
 }
 
+# superseded <rel> <wt file> <project file>: true when dropping the worktree's .gsd/ file loses
+# nothing: sync already saved this exact version in .gsd-hyb/sync-backup/, or gsd-hyb's scripts
+# wrote it (generated_by: gsd-hyb ...) and the project's copy is newer (a later run rewrote it,
+# e.g. the precheck of /refactor after the verifier's)
+superseded() {
+  local k
+  case "$1" in .gsd/*) ;; *) return 1 ;; esac
+  [ -f "$2" ] || return 1
+  for k in "$STATE_DIR"/sync-backup/*/"$1"; do [ -f "$k" ] && cmp -s "$k" "$2" && return 0; done
+  [ -f "$3" ] && [ "$3" -nt "$2" ] || return 1
+  case "$(front_value "$2" generated_by)" in "gsd-hyb "*) return 0 ;; esac
+  return 1
+}
+
 sync_one() {
   local wt="$1" rel bak ign
   ign="$(wt_ignored_gsd "$wt")"
@@ -792,6 +806,7 @@ cmd_cleanup() {
       [ -f "$a" ] && [ -f "$bb" ] && cmp -s "$a" "$bb" && continue
       stale_copy "$p" "$a" "$bb" && continue
       in_head "$rel" "$a" && continue
+      superseded "$rel" "$a" "$bb" && continue
       # dry run: a .gsd/ file that sync would copy (missing or older in the project) is not a loss
       if [ $dry -eq 1 ] && [ -f "$a" ]; then
         case "$rel" in .gsd/*) if [ ! -f "$bb" ] || [ "$a" -nt "$bb" ]; then continue; fi ;; esac

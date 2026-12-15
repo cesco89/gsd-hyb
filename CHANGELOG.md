@@ -124,6 +124,12 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   before extracting, no rule suppression without a reason; the reviewer looks for dead code and
   needless abstractions.
 
+### Fixed
+- `cleanup` kept a verifier's worktree after `/refactor` because its `PRECHECK.md` differed from
+  the project's, which the refactor's precheck had rewritten. A worktree `.gsd/` file no longer
+  counts as a loss when `sync` already saved that exact version in `.gsd-hyb/sync-backup/`, or
+  when gsd-hyb wrote it (`generated_by: gsd-hyb ...`) and the project's copy is newer.
+
 ## [1.1.0] - 2026-12-13
 
 Profiles for non-code work, quality levels, token-free checks and reports, optional acceptance and

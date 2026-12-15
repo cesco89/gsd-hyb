@@ -1069,6 +1069,24 @@ function Test-InHead([string]$rel, [string]$wtFile) {
     return ($mine.Count -gt 0) -and ($mine[0] -eq $head[0])
 }
 
+# True when dropping the worktree's .gsd/ file loses nothing: sync already saved this exact version
+# in .gsd-hyb/sync-backup/, or gsd-hyb's scripts wrote it (generated_by: gsd-hyb ...) and the
+# project's copy is newer (a later run rewrote it, e.g. the precheck of /refactor after the verifier's)
+function Test-Superseded([string]$rel, [string]$wtFile, [string]$projFile) {
+    if (-not $rel.StartsWith(".gsd/", [StringComparison]::Ordinal)) { return $false }
+    if (-not (Test-Path -LiteralPath $wtFile -PathType Leaf)) { return $false }
+    $bk = Join-Path $StateDir "sync-backup"
+    if (Test-Path -LiteralPath $bk -PathType Container) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $bk -Directory)) {
+            $k = Join-Path $d.FullName $rel
+            if ((Test-Path -LiteralPath $k -PathType Leaf) -and (Test-SameFile $k $wtFile)) { return $true }
+        }
+    }
+    if (-not (Test-Path -LiteralPath $projFile -PathType Leaf)) { return $false }
+    if ((Get-Item -LiteralPath $projFile).LastWriteTimeUtc -le (Get-Item -LiteralPath $wtFile).LastWriteTimeUtc) { return $false }
+    return (Get-FrontValue $wtFile "generated_by").StartsWith("gsd-hyb ", [StringComparison]::Ordinal)
+}
+
 # Commit GSD artifacts under the given paths only (git commit --only): other staged changes stay
 # staged and untouched. Returns a one-line description, or "" when there was nothing to commit.
 function Save-GsdArtifacts([string[]]$paths, [string]$msg, [switch]$DryRun) {
@@ -1161,6 +1179,7 @@ function Invoke-Cleanup {
             if ($aE -and $bE -and (Test-SameFile $a $b)) { continue }
             if (Test-StaleCopy $wt $a $b) { continue }
             if (Test-InHead $rel $a) { continue }
+            if (Test-Superseded $rel $a $b) { continue }
             # dry run: a .gsd/ file that sync would copy (missing or older in the project) is not a loss
             if ($dry -and $aE -and $rel.StartsWith(".gsd/") -and ((-not $bE) -or ((Get-Item $a).LastWriteTimeUtc -gt (Get-Item $b).LastWriteTimeUtc))) { continue }
             $diff += $rel
