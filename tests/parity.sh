@@ -1010,7 +1010,10 @@ step "refactor (prepared, then left unchecked)" refactor --phase 1
 step "cleanup (runs the gate that never ran)" cleanup
 for d in "$P_PS" "$P_SH"; do (cd "$d" && git rm -q .gsd/phases/1/REFACTOR.md && gitc commit -qm "docs: drop the report"); done
 step "cleanup (offers /refactor 1)" cleanup
+step "sync (refactor=manual: no line)" sync
 step "set refactor=auto" set refactor=auto
+step "sync (refactor=auto: run it now)" sync
+step "cleanup (refactor=auto: run it now)" cleanup
 step "apply (auto blocks in execute and verify)" apply
 step "set the refactorer on claude" set refactorer.engine=claude refactorer.model=claude-sonnet-5-5 refactorer.effort=medium
 step "apply (gemini agent removed)" apply

@@ -4,6 +4,7 @@
 >    a message on its own: a message with that line and no tool call is a bug. Never do this
 >    work inline while `invoke_subagent` is available; never ask for confirmation.
 > 2. When it returns, if an artifact it reports (e.g. a `.md` under `.gsd/`) is missing from this
->    workspace, run `{{PS}} sync` (Bash: `{{SH}} sync`) before continuing.
+>    workspace, run `{{PS}} sync` (Bash: `{{SH}} sync`) before continuing. If sync prints a
+>    `refactor:` line, follow `.agent/workflows/refactor.md` for that phase first, without asking.
 > 3. Then carry on with the rest of this workflow yourself: state updates, `git add`/`git commit`
 >    steps and the final banner.

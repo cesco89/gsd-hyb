@@ -1135,6 +1135,7 @@ function Invoke-Sync {
         foreach ($c in $r.conflicts) { Write-Host "conflict $c  (differs in $($wt.branch) and the project's copy is newer: left as is)" }
     }
     Write-Host "sync: $n file(s) copied or updated."
+    if (Test-Path $ConfPath) { $x = Get-RefOffer (Read-Conf $ConfPath) -AutoOnly; if ($x) { Write-Host $x } }
 }
 
 function Invoke-Cleanup {
@@ -2901,8 +2902,12 @@ function Write-RefContract($conf, [string]$phase, $g) {
 }
 
 # at phase close with refactor=manual, one line when the closed phase has findings
-function Get-RefOffer($conf) {
-    if ((Get-C $conf "refactor") -cne "manual") { return "" }
+# one line when the last verified phase passed, has findings and no REFACTOR.md. refactor=manual:
+# ask the user (cleanup only); refactor=auto: run it now (sync and cleanup), so the chat cannot skip
+# it by missing the workflow's block. With -AutoOnly, only refactor=auto prints.
+function Get-RefOffer($conf, [switch]$AutoOnly) {
+    $r = Get-C $conf "refactor"
+    if ($r -cne "auto" -and ($AutoOnly -or $r -cne "manual")) { return "" }
     $last = ""
     foreach ($ph in (Get-Phases)) { if (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$ph/VERIFICATION.md") -PathType Leaf) { $last = $ph } }
     if ($last -eq "" -or (Get-FrontValue (Join-Path $Root ".gsd/phases/$last/VERIFICATION.md") "status") -cne "passed") { return "" }
@@ -2910,6 +2915,9 @@ function Get-RefOffer($conf) {
     if (-not (Test-CodeProfilePhase $conf $last) -or -not (Test-DepsPy)) { return "" }
     $n = @(Invoke-RefTool @("count", $Root, $last))[0]
     if ([int]$n -le 0) { return "" }
+    if ($r -ceq "auto") {
+        return "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md) and refactor=auto: follow .agent/workflows/refactor.md for phase $last now, before anything else"
+    }
     return "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md): ask the user whether to run /refactor $last now"
 }
 

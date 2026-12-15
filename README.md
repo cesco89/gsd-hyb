@@ -761,6 +761,9 @@ decides whether it never happens, the chat asks you first (it uses Claude quota)
 Keys: `refactor=off|manual|auto` (a config without it: off). `manual`: you run `/refactor N`, and
 at phase close `cleanup` prints a `refactor:` line when the closed phase has findings, so the chat
 asks you whether to run it. `auto`: it runs after a passing verification, before the phase closes.
+Besides the workflow blocks, `sync` and `cleanup` print a `refactor: ... refactor=auto: follow
+.agent/workflows/refactor.md ... now` line while the passing phase has findings and no
+`REFACTOR.md`, because in the quality IDE run the chat skipped the block.
 If the chat skips the gate, the next `cleanup` runs it.
 
 ### Dependencies

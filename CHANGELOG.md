@@ -105,8 +105,9 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   it without undoing anything. At most two attempts: the refactorer, then one on Claude
   (`refactor.escalation=off|ask|auto`, `refactor.escalation.model`, `.effort`; Sonnet · high).
   New workflow `.agent/workflows/refactor.md`; with `auto` a block runs it after a passing
-  verification in `/execute` and `/verify`; with `manual` `cleanup` offers it when the closed
-  phase has findings, and runs a gate the chat skipped. Text work in `runtime/tools/refactortools.py`.
+  verification in `/execute` and `/verify`, and `sync` and `cleanup` print a line that tells the
+  chat to run it now while the passing phase has findings and no `REFACTOR.md`; with `manual`
+  `cleanup` offers it when the closed phase has findings, and runs a gate the chat skipped. Text work in `runtime/tools/refactortools.py`.
   File patches accept `key!=value` and several conditions joined by `,`.
 - The Claude researcher may read web pages: `claude-run --role researcher` allows `WebSearch` and
   `WebFetch` (only for that role).

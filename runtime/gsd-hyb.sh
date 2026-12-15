@@ -766,6 +766,8 @@ EOF
 $(worktrees)
 EOF
   echo "sync: $n file(s) copied or updated."
+  [ -f "$CONF" ] && ref_offer auto
+  return 0
 }
 
 cmd_cleanup() {
@@ -2457,10 +2459,13 @@ ref_contract() {
   case "$REF_NEXT" in ask|escalate) echo "escalation: claude-run --role refactorer --phase $1 --mode escalation ($(ref_esc_label))" ;; esac
 }
 
-# ref_offer: at phase close with refactor=manual, one line when the closed phase has findings
+# ref_offer [auto]: one line when the last verified phase passed, has findings and no REFACTOR.md.
+# refactor=manual: ask the user (cleanup only); refactor=auto: run it now (sync and cleanup), so the
+# chat cannot skip it by missing the workflow's block. With "auto", only refactor=auto prints.
 ref_offer() {
-  local ph last="" n
-  [ "$(get_c refactor)" = manual ] || return 0
+  local ph last="" n r
+  r="$(get_c refactor)"
+  case "$r:${1:-}" in manual:|auto:|auto:auto) ;; *) return 0 ;; esac
   while IFS= read -r ph; do [ -n "$ph" ] && [ -f "$ROOT/.gsd/phases/$ph/VERIFICATION.md" ] && last="$ph"; done <<EOF
 $(phases)
 EOF
@@ -2469,7 +2474,9 @@ EOF
   code_profile_phase "$last" && deps_py || return 0
   n="$(refactortools count "$ROOT" "$last")"
   [ "${n:-0}" -gt 0 ] || return 0
-  echo "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md): ask the user whether to run /refactor $last now"
+  if [ "$r" = auto ]; then
+    echo "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md) and refactor=auto: follow .agent/workflows/refactor.md for phase $last now, before anything else"
+  else echo "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md): ask the user whether to run /refactor $last now"; fi
 }
 
 # refactor --phase N [--force] | refactor --phase N --gate [--status <word>]
