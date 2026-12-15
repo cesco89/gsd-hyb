@@ -6,10 +6,10 @@ Goal: the best trade-off between **result quality** and **token use**, for any k
 Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a measurement
 
 Where we are (2026-12-15): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
-its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Open:
-phase 7b (code hygiene, added 2026-12-14; steps A, B, C and D done), then an IDE run of acceptance and reviewer (level
-`quality`) that also covers 7b, the hygiene bench (7b) together with bench 2b (`t4`, Gemini runs
-from the IDE), phase 7 and phase 8.
+its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Phase 7b
+(code hygiene, added 2026-12-14): steps A, B, C and D are done. The IDE run of the `quality`
+level (NEXT 2.2) is done: two runs, with their fixes committed. Open: the hygiene bench (7b)
+together with bench 2b (`t4`, Gemini runs from the IDE), phase 7 and phase 8.
 
 ---
 
@@ -480,7 +480,8 @@ the harness.
 - After the matrix: decide whether more runs are needed (more repeats, a third phase, more variants).
 
 **Exit:** 7b implemented with parity passing; the `quality` IDE run shows deps checkpoint, index,
-`<reuse>` and refactor working; the targeted matrix done, presets and levels updated only where it
+`<reuse>` and refactor working (done 2026-12-15, except the deps checkpoint: in both runs the
+package was declared, so it never fired; the hygiene bench's phase 2 forces one); the targeted matrix done, presets and levels updated only where it
 shows a gain. Results in `docs/BENCH-7B.md`.
 
 ## Phase 8 — Release

@@ -1041,12 +1041,18 @@ Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries`
   bible; it was measured on one sample in the spike, not yet on a full set.
 - `sync` does not copy images an artist left uncommitted in a worktree; `cleanup` keeps such a
   worktree and reports it, so nothing is lost. The artist commits each task.
-- The `acceptance` and `reviewer` roles (on only at the `quality` level) are covered by the parity
-  test and by a benchmark, not yet by a full run in the IDE.
-- `/refactor` is covered by the parity test (gate, undo and escalation simulated with fake commits),
-  not yet by a real refactorer run, on either engine. Test files are recognized by name and folder
+- The `quality` level (acceptance, reviewer, `pro` verifier, `refactor=auto`) ran end to end in
+  the IDE twice, each time on one small Python phase. The role order, the artifacts and the
+  refactor gate worked as designed. Other languages and longer projects are covered only by the
+  parity test.
+- `/refactor` ran for real once, with the Gemini refactorer (green on the first attempt). The
+  Claude escalation is covered only by the parity test. The refactorer may not change test files,
+  so a reviewer `should-fix` about a test is left for you to fix. Test files are recognized by name and folder
   (`tests/`, `test_*.py`, `*.test.ts`, `*Test.java`, ...); a test file named otherwise is not
   protected from the refactorer.
+- Claude roles run headless without a shell, so the researcher and the reviewer cannot run
+  commands. The scripts run the checks instead: `deps-check` after research, and `precheck` for
+  the verifier.
 - `spec-review` (a Claude pass over SPEC.md before the roadmap) is not implemented; it waits for a
   measurement that shows fewer gap closures.
 - Gemini quota per phase is measured from `agy usage` snapshots: it includes any other Gemini use

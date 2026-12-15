@@ -99,6 +99,42 @@ usage %, and after it again: with `report`'s list USD this calibrates list USD a
   is to make the scripts' own status lines follow the language.
 - Exit: the order and the artifacts above, on one phase. Then update README's Known limitations.
 
+**Done 2026-12-15: two runs** (kit `../quality-test/`, one Python phase, preset C, chat Gemini 4
+Hydrogen Low). In both runs:
+- the chat ran acceptance, then reviewer, then verifier, announcing and launching each in the
+  same message;
+- `ACCEPTANCE.md`, `checks/`, `REVIEW.md` and PRECHECK's "Acceptance checks" were written, and
+  VERIFICATION cited both;
+- the chat stayed in Italian;
+- `<reuse>` appeared in 8 tasks and `deps:` was declared;
+- the final state was green.
+
+The reviewer found real crashes (a huge amount, a non-UTF-8 file), and they became gap plans.
+No dependency checkpoint happened, because the package was declared both times.
+
+| Run | Claude list USD | Claude 5h / week | Gemini 5h / week |
+|---|---|---|---|
+| 1 | 1.84 (planner, acceptance, reviewer) | +7 / +2 points | 8.5% / 2.1% |
+| 2 | 2.59 (+ researcher Opus high) | +16 / +2 points | ≥ 9.4% / ≥ 2.4% |
+
+Calibration: 1 point of the Claude 5-hour bucket ≈ 0.16–0.26 USD list price; use ~0.2 until
+more samples exist.
+
+Fixes after run 1:
+- `.venv` linked into the verifier's worktree (`5ac6c8a`);
+- the `refactor:` line printed by `sync` and `cleanup` (`2e62986`);
+- deps-check after a planner-written RESEARCH.md (`4265e0b`);
+- lint ignores GSD files (`91751cc`).
+
+Run 2 confirmed fixes A, B and C. `/refactor` ran with the Gemini refactorer: green, 3 commits
+kept, no escalation. Fixes after run 2:
+- plan-check requires a plan that scopes a project linter which reaches GSD's folders (it cost
+  run 2 a gap round);
+- `cleanup` drops superseded `.gsd/` files from verifier worktrees;
+- `claude-run` takes a `start` quota snapshot before the phase's first Claude run.
+
+Exit met. README Known limitations updated.
+
 ### 2.3 Hygiene bench (targeted matrix) and bench 2b — Claude-heavy (large); Gemini part from the IDE only
 
 Run the two benches in one round, sharing the harness.
