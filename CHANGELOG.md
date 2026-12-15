@@ -82,6 +82,25 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   executor reads only those definitions. A "Reuse" section of PRECHECK.md fails on new code that
   copies code that existed before the phase (8-line windows) and lists repeats among new code and
   functions over 60 lines. Text work in `runtime/tools/indextools.py`.
+- **Refactor** (`/refactor N`, `refactor=off|manual|auto`; `manual` in the presets and at the
+  `economy` and `balanced` levels, `auto` at `quality`; a config without the key has it off): a
+  behaviour-preserving cleanup of a verified code or data phase. New subcommand
+  `refactor --phase N [--force]` (no tokens) refuses without a passing verification, a test
+  command, a clean project or a green test suite, runs precheck again and writes
+  `.gsd/phases/N/REFACTOR-INPUT.md` from its findings (new lint and type problems, copied code,
+  repeats in new code, `should-fix` entries of REVIEW.md; long functions and new suppressions are
+  optional); no findings, no model call. New role `refactorer` (`refactorer.engine`, `.model`;
+  Gemini `flash` by default, native subagent `gsd-hyb-refactorer`; on Claude through
+  `claude-run --role refactorer`) commits one `refactor(phase-N)` change at a time.
+  `refactor --phase N --gate` drops leftovers, undoes a commit that touches a file outside the
+  phase or a test file (and every commit after it), then undoes, newest first, every commit that
+  adds a precheck failure, and writes `REFACTOR.md`; a commit that is not a refactor commit stops
+  it without undoing anything. At most two attempts: the refactorer, then one on Claude
+  (`refactor.escalation=off|ask|auto`, `refactor.escalation.model`, `.effort`; Sonnet · high).
+  New workflow `.agent/workflows/refactor.md`; with `auto` a block runs it after a passing
+  verification in `/execute` and `/verify`; with `manual` `cleanup` offers it when the closed
+  phase has findings, and runs a gate the chat skipped. Text work in `runtime/tools/refactortools.py`.
+  File patches accept `key!=value` and several conditions joined by `,`.
 - The Claude researcher may read web pages: `claude-run --role researcher` allows `WebSearch` and
   `WebFetch` (only for that role).
 - Clean-code rules in the `code` and `data` profiles: only what the task needs, plain code, reuse

@@ -184,7 +184,7 @@ wave syncs `.gsd/` artifacts, runs `lint-artifacts` and commits.
 ```mermaid
 flowchart LR
     E([waves done]) --> A[acceptance] --> RV[reviewer] --> PR[precheck] --> V{verifier}
-    V -- passed --> C[cleanup + handoff] --> N(["new chat: /resume"])
+    V -- passed --> RF[refactor] --> C[cleanup + handoff] --> N(["new chat: /resume"])
     V -- gaps --> G(["/plan N --gaps"])
     G -- "fails again" --> ES[escalation]
 
@@ -195,15 +195,17 @@ flowchart LR
     classDef stop fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
     class E,N,G you
     class A,RV claude
-    class V gemini
+    class V,RF gemini
     class PR,C script
     class ES stop
 ```
 
 Acceptance and reviewer run only when enabled (level `quality`). Acceptance writes checks without
 seeing the code; `precheck` runs every `<verify>` command, the profile's checks and those checks,
-and writes `PRECHECK.md` for the verifier. `cleanup` removes worktrees, commits `.gsd/phases/N`
-and writes `HANDOFF.md`. Escalation runs on Claude Opus; in `/debug`, 3 failed hypotheses also go
+and writes `PRECHECK.md` for the verifier. With `refactor=auto` (level `quality`) a passing phase
+is cleaned up by `/refactor` before it closes; with `manual` (the other levels) `cleanup` offers it
+when the scripts found something ([Refactor](#refactor-refactor-n)). `cleanup` removes worktrees,
+commits `.gsd/phases/N` and writes `HANDOFF.md`. Escalation runs on Claude Opus; in `/debug`, 3 failed hypotheses also go
 to it.
 
 ### A Claude role: `claude-run`
@@ -304,6 +306,7 @@ level** then chooses the models and the plan check, in one step:
 | Gemini verification | `flash` | `flash` | `pro` |
 | Plan check | on, no planner retry | on, one retry | on, one retry |
 | Acceptance, reviewer | off | off | on (Sonnet; reviewer Opus, all profiles) |
+| Refactor | `manual`, no escalation | `manual`, escalation after asking | `auto`, escalation automatic |
 
 The values come from bench 2a ([docs/BENCH-2A.md](docs/BENCH-2A.md)): Sonnet planned as well as
 Opus at 50–60% of the cost; Haiku executes well but writes unusable `<verify>` commands, so it
@@ -314,6 +317,8 @@ never plans; neither model clearly won on escalation, so it stays on Opus from `
 - Changing one of those values by hand turns the level into `custom` (the values stay as written).
   Changing a role's engine under a level gives that role the level's model for the new engine.
 - A config without `quality.level` (gsd-hyb 1.0) works as `custom`, with the plan check off.
+- The refactor models (refactorer on Gemini `flash`, escalation on Claude Sonnet · high) are
+  provisional: the hygiene bench of phase 7b chooses them.
 
 ### Optional roles: acceptance and reviewer
 
@@ -714,6 +719,42 @@ planner works from what the code already has, and copied code is caught without 
   Repeats among the new code and functions over 60 lines that the phase added or changed are
   INFO for the reviewer.
 
+### Refactor (`/refactor N`)
+
+A verified phase can be cleaned up without changing what it does. The scripts find what to clean
+(zero tokens), a `refactorer` changes the code, and the scripts check every change with the same
+tests and undo the ones that break something. Only for phases with `code` or `data` plans.
+
+1. **Prepare** (`refactor --phase N`, no model). Refused unless the phase is verified
+   (`VERIFICATION.md` `status: passed`; `/refactor N --force` skips this), `code.test` gives a test
+   command (no tests, no refactor), the project has no uncommitted changes (GSD's own files
+   excepted) and the test suite passes. It runs `precheck` again and collects the findings: new
+   lint and type problems, `copied:` code, repeats in new code and the `should-fix` entries of
+   `REVIEW.md`; long functions and new rule suppressions are optional. **No findings, no model
+   call.** Otherwise it writes `.gsd/phases/N/REFACTOR-INPUT.md` with the findings, the test
+   command and the files the refactorer may change: the files the phase's commits and plans name,
+   without test files and GSD's files.
+2. **Refactor.** One commit `refactor(phase-N): …` per change, tests run before each commit; never
+   a test file, a manifest or a new dependency; one pass over the list.
+3. **Gate** (`refactor --phase N --gate`, no model). Leftover uncommitted files are dropped. A
+   commit that changes a file outside the list, or a test file, is undone with every commit after
+   it. Then `precheck` runs again: a commit that adds a failure (or makes one worse) is undone,
+   newest first, until the checks pass. A commit that is not a refactor commit stops the gate
+   without undoing anything. The result (`green`, `partial`, `red`, `nochange`, `blocked`) goes
+   to `.gsd/phases/N/REFACTOR.md`. No new verification: what is kept passed the same checks as
+   the verified code.
+
+At most **two attempts**: the refactorer (key `refactorer.engine`, `refactorer.model`; Gemini
+`flash` by default, a native subagent `gsd-hyb-refactorer` in workspace `inherit`), then, when the
+first undid a commit or was blocked, one attempt on Claude (`refactor.escalation.model`,
+`.effort`; Sonnet · high), which reads what the first attempt did. `refactor.escalation=off|ask|auto`
+decides whether it never happens, the chat asks you first (it uses Claude quota), or it runs.
+
+Keys: `refactor=off|manual|auto` (a config without it: off). `manual`: you run `/refactor N`, and
+at phase close `cleanup` prints a `refactor:` line when the closed phase has findings, so the chat
+asks you whether to run it. `auto`: it runs after a passing verification, before the phase closes.
+If the chat skips the gate, the next `cleanup` runs it.
+
 ### Dependencies
 
 New packages are decided before the code is written, so the executor never has to pick one in the
@@ -877,11 +918,14 @@ earlier phases. `handoff` writes it on demand.
 | `.agents/gsd-hyb/` | Project copy of the runtime plus `config` | Yes: shares the setup with the team |
 | `.agents/rules/gsd-hybrid.md` | Always-on rule (generated) | Yes |
 | GSD workflows and agents (patched) | See [How it works](#how-it-works) | Yes |
-| `.gsd-hyb/` | Backups, sync backups, `claude-runs.log`, `usage.log` | No (ignored) |
+| `.gsd-hyb/` | Backups, sync backups, `claude-runs.log`, `usage.log`, refactor state | No (ignored) |
 | `.gsd/phases/N/PRECHECK.md` | Precheck results | Yes, with the phase (`cleanup` and `claude-run` commit it) |
 | `.gsd/phases/N/<n>-CHECKPOINT.md` | Where a stopped plan stopped, and your answer | Yes, with the phase |
 | `.gsd/phases/N/DEPS-CHECK.md` | The Dependencies table checked on the registries and OSV.dev | Yes, with the phase |
 | `.gsd/phases/N/BASELINE.md` | The phase's base commit and the linter problems before it (code tools, dependency guard) | Yes, with the phase |
+| `.gsd/phases/N/REFACTOR-INPUT.md`, `REFACTOR.md` | `/refactor`: the findings, then what was kept and undone | Yes, with the phase (`refactor` commits them) |
+| `.agent/workflows/refactor.md` | The `/refactor` workflow, with `refactor=manual|auto` (generated) | Yes |
+| `.agents/agents/gsd-hyb-refactorer.md` | The Gemini refactorer, with `refactorer.engine=gemini` (generated) | Yes |
 | `.gsd/HANDOFF.md` | Handoff for the next chat | No (ignored; regenerated) |
 | `.gsd/CODE_INDEX.md` | The project's public definitions, for reuse | No (ignored; regenerated) |
 | `.gsd/checks/` | Your project checks and `banned.txt` | Yes |
@@ -923,6 +967,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `lint [--phase N] [file...]` | The project's linter and type checker on the files (default: the files changed since the phase's base, or since HEAD); with `--phase`, only problems new since the phase started, and packages added to a manifest without a plan's `deps:`; exit 1 on problems |
 | `tools` | The code tools: configured value and what `auto` detects |
 | `index [--phase N]` | Write `.gsd/CODE_INDEX.md`, the project's public definitions (the phase's directories first) |
+| `refactor --phase N [--force]` \| `refactor --phase N --gate [--status S]` | `/refactor`: check the phase and gather the findings into `REFACTOR-INPUT.md` (no findings: `status: skipped`); after the refactorer, check its commits, undo the failing ones and write `REFACTOR.md`. Its last lines say what to run next |
 | `checkpoint --phase N [--plan n --answer "..."]` | List the phase's plans stopped at a checkpoint, or record the user's answer to one (refused while its commits sit on an unmerged branch) |
 | `asset --from F --to P [--size WxH] [--fit cover\|contain] [--format png\|jpg\|webp]` | Place a generated image in the project at its size and format (Python with Pillow) |
 | `plan-check --phase N` | Check the phase's plans before `/execute` (frontmatter, `<verify>` is valid bash, `<done>`, same-wave file conflicts, roadmap profile, `deps:`); write `PLAN-CHECK.md`; exit 1 on errors. The last line says whether the planner may fix them once |
@@ -931,12 +976,13 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `handoff` | Write `.gsd/HANDOFF.md` for the last verified phase |
 | `mark --phase N [--event name]` | Record a Gemini quota snapshot by hand |
 | `cleanup [--dry-run]` | Sync, remove worktrees that hold nothing new, commit leftover phase artifacts, write the handoff |
-| `claude-run --role <role> [--phase N] [--plan P] [--mode research\|map\|standard\|gaps\|fix] [--debug-state F]` | Run a Claude role (called by the workflows); `acceptance` and `reviewer` too when enabled |
+| `claude-run --role <role> [--phase N] [--plan P] [--mode research\|map\|standard\|gaps\|fix\|escalation] [--debug-state F]` | Run a Claude role (called by the workflows); `acceptance`, `reviewer` and `refactorer` too when enabled (`refactorer --mode escalation`: its one attempt on Claude) |
 
 Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries` (`0|1`),
 `acceptance` (`on|off`), `reviewer` (`off|all|<profiles>`), `artist` (`on|off`), `artist.model` (`flash|pro|inherit`), `acceptance.model`, `reviewer.model` (and `.effort`),
 `code.lint`, `code.typecheck`, `code.test`, `code.format` (`auto|off|<command>`), `code.reuse` (`on|off`), `deps.check` (`on|off`), `deps.auto` (`off|dev`),
-`deps.registry` (`on|off`), `deps.registry.skip` (names or patterns), `project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
+`deps.registry` (`on|off`), `deps.registry.skip` (names or patterns), `refactor` (`off|manual|auto`), `refactorer.engine`, `refactorer.model` (and `.effort` on Claude),
+`refactor.escalation` (`off|ask|auto`), `refactor.escalation.model`, `refactor.escalation.effort`, `project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
 `chat.recommended`, `gemini.alias.{flash,pro,inherit}`, `claude.billing`,
 `claude.max_budget_usd`, `gemini.billing`, `claude.permission.readonly`,
 `claude.permission.code`, `report.phase_cost_usd`. Roles: `researcher planner executor verifier debugger escalation`.
@@ -983,6 +1029,10 @@ Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries`
   worktree and reports it, so nothing is lost. The artist commits each task.
 - The `acceptance` and `reviewer` roles (on only at the `quality` level) are covered by the parity
   test and by a benchmark, not yet by a full run in the IDE.
+- `/refactor` is covered by the parity test (gate, undo and escalation simulated with fake commits),
+  not yet by a real refactorer run, on either engine. Test files are recognized by name and folder
+  (`tests/`, `test_*.py`, `*.test.ts`, `*Test.java`, ...); a test file named otherwise is not
+  protected from the refactorer.
 - `spec-review` (a Claude pass over SPEC.md before the roadmap) is not implemented; it waits for a
   measurement that shows fewer gap closures.
 - Gemini quota per phase is measured from `agy usage` snapshots: it includes any other Gemini use

@@ -62,6 +62,7 @@ If the user typed `/gsd-hyb <sub>`, run it directly and report, without the wiza
 | `level` | `HYB set quality.level=<economy|balanced|quality>`, then `HYB apply` | Without an argument, show the current level (`HYB status`) and the three levels from setup step 4b; ask which one. Confirm before applying. A level rewrites the role models and plan-check options (engines stay); `custom` keeps the values as they are. |
 | `deps-check` | `HYB deps-check --phase N` or `HYB deps-check --package npm:chalk@5.3.0` | The phase's researched packages (or the ones named) on their public registries and OSV.dev: exists, deprecated or abandoned, known vulnerabilities. No tokens. |
 | `checkpoint` | `HYB checkpoint --phase N` | Plans stopped at a checkpoint and how to resume them. The answer is recorded with `HYB checkpoint --phase N --plan n --answer "<the user's words>"`. |
+| `refactor` | `/refactor N` (the workflow) | Behaviour-preserving cleanup of a verified code phase from the scripts' findings: `HYB refactor --phase N` prepares (no findings: no tokens), the refactorer commits, the scripts undo what breaks a check. Needs `refactor=manual` or `auto`. |
 | `index` | `HYB index --phase N` | Write `.gsd/CODE_INDEX.md`, the project's public definitions that the planner reuses (no tokens). |
 | `tools` | `HYB tools` | The project's code tools (linter, type checker, tests, formatter): configured value and what `auto` detects. To change one, follow setup step 3c. |
 | `profile` | see "Choosing profiles" below | Shows the current profiles, proposes new ones from SPEC.md, confirms, then `HYB set`. No `apply` needed: agents read the profiles at run time. |
@@ -167,6 +168,12 @@ needs Python 3 to detect; without it, tell the user to install it or give the co
 `code.reuse=on` (default) indexes the project's public definitions for the planner, checks each
 task's `<reuse>` and fails precheck on new copies of existing code; a config without the key (1.1
 and older) has it off: on re-apply, offer `HYB set code.reuse=on`.
+`refactor=manual` (default; `auto` at the `quality` level) enables `/refactor N`: a cleanup of a
+verified phase from the scripts' findings, on Gemini `flash`, with at most one more attempt on
+Claude (`refactor.escalation`: off at economy, ask at balanced, auto at quality). With `manual`,
+the chat asks at phase close when there is something to clean up. A config without the key (1.1
+and older) has it off: on re-apply, offer `HYB set quality.level=<its level>` (it adds the keys)
+or `HYB set refactor=manual refactorer.engine=gemini refactorer.model=flash`.
 
 Dependencies, in the same message: with `deps.check=on` (default) new packages are chosen in
 research and declared by one wave-1 plan (`deps:`); the executor stops and asks before adding any
@@ -212,7 +219,7 @@ Unless the user chose to customize role by role, ask one question (default `bala
 |-------|-----------------|------|
 | `economy` | Sonnet for research, planning and escalation (Sonnet high), Haiku for a Claude executor, Gemini `flash` everywhere; plan-check without planner retry | Tight quota, simple projects |
 | `balanced` (recommended) | Sonnet plans, Opus researches and handles escalations; plan-check with one planner retry | Most projects |
-| `quality` | Opus for every judgement role, Gemini `pro` verifies; plan-check with one retry; acceptance checks (written without seeing the code) and a Claude quality review before the verifier | Critical work, quota to spare |
+| `quality` | Opus for every judgement role, Gemini `pro` verifies; plan-check with one retry; acceptance checks (written without seeing the code) and a Claude quality review before the verifier; `/refactor` runs by itself after a passing verification | Critical work, quota to spare |
 
 The level never changes the engines (Gemini or Claude) chosen by the preset. Choosing
 "customize role by role" (step 5) means level `custom`.
@@ -309,7 +316,10 @@ billing per provider, the recommended chat model, and what will change:
 - with `acceptance=on` or `reviewer` not `off` (level `quality`): steps before the verifier in
   `/execute` that run `claude-run --role acceptance` / `--role reviewer`;
 - with `artist=on`: `.agents/agents/gsd-hyb-artist.md` and a step in `/execute` that sends plans
-  marked `agent: artist` to it.
+  marked `agent: artist` to it;
+- with `refactor=manual` or `auto`: the workflow `.agent/workflows/refactor.md` (`/refactor N`),
+  `.agents/agents/gsd-hyb-refactorer.md` when the refactorer runs on Gemini, and with `auto` a
+  step after a passing verification in `/execute` and `/verify`.
 Backups go to `.gsd-hyb/backups/`. Ask for confirmation.
 
 ### 9. Write and apply

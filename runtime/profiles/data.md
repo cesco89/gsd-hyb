@@ -119,3 +119,9 @@ allowed values, how missing values are handled.
 - Look for leakage between training and test data, silent row drops, unit or time-zone
   mistakes, and charts or tables whose numbers do not match the data.
 - A must-fix finding gives the query or command that shows the problem.
+
+## refactorer
+
+- Keep every query, transformation and output identical: same rows, columns, units and order.
+- Shared steps (loading, cleaning, joins) become one function only when two places really repeat
+  them; never change a random seed, a sampling step or a numeric tolerance.

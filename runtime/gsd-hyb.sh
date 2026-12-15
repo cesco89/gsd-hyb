@@ -12,6 +12,7 @@
 #   gsd-hyb.sh tools                              the project's code tools: configured and detected
 #   gsd-hyb.sh index [--phase <N>]                public definitions for reuse -> .gsd/CODE_INDEX.md
 #   gsd-hyb.sh checkpoint --phase <N> [--plan <n> --answer "<text>"]   list or answer stopped plans
+#   gsd-hyb.sh refactor --phase <N> [--force] | --phase <N> --gate [--status S]   /refactor: findings, checks
 #   gsd-hyb.sh asset --from <img> --to <path> [--size WxH] [--fit cover|contain]   place a generated image
 #   gsd-hyb.sh report [--phase <N>]               cost, quota, verification per phase, and advice
 #   gsd-hyb.sh handoff                            write .gsd/HANDOFF.md for the next chat
@@ -40,7 +41,9 @@ STATE_DIR="$ROOT/.gsd-hyb"
 UPSTREAM="https://github.com/toonight/get-shit-done-for-antigravity.git"
 UPSTREAM_RAW="https://raw.githubusercontent.com/toonight/get-shit-done-for-antigravity/main"
 ROLES="researcher planner executor verifier debugger escalation"
-CODE_ROLES=" executor debugger escalation "
+CODE_ROLES=" executor debugger escalation refactorer "
+# optional role on either engine, off unless its key enables it (refactor=manual|auto)
+OPT_ROLES="refactorer"
 # optional Claude-only roles, off unless their key enables them (acceptance=on, reviewer=<profiles>|all)
 EXTRA_ROLES="acceptance reviewer"
 PS_CMD="powershell -NoProfile -ExecutionPolicy Bypass -File .agents/gsd-hyb/gsd-hyb.ps1"
@@ -50,10 +53,10 @@ CMD="${1:-help}"; [ $# -gt 0 ] && shift
 fail() { echo "ERROR: $*" >&2; exit 1; }
 agent_of() { case "$1" in researcher) echo gsd-researcher;; planner) echo gsd-planner;; executor) echo gsd-executor;;
   verifier) echo gsd-verifier;; debugger) echo gsd-debugger;; escalation) echo gsd-hyb-escalation;;
-  acceptance|reviewer) echo "claude -p";; esac; }
+  refactorer) echo gsd-hyb-refactorer;; acceptance|reviewer) echo "claude -p";; esac; }
 title_of() { case "$1" in researcher) echo Research;; planner) echo Planning;; executor) echo Execution;;
   verifier) echo Verification;; debugger) echo Debugging;; escalation) echo Escalation;;
-  acceptance) echo Acceptance;; reviewer) echo Review;; esac; }
+  refactorer) echo Refactor;; acceptance) echo Acceptance;; reviewer) echo Review;; esac; }
 # role_engine <role>: claude or gemini; the optional roles always run on Claude
 role_engine() { if in_list "$1" "$EXTRA_ROLES"; then echo claude; else get_c "$1.engine"; fi; }
 # role_enabled <role>: true for the six core roles, and for an optional role its key turns on
@@ -61,6 +64,7 @@ role_enabled() {
   case "$1" in
     acceptance) [ "$(get_c acceptance)" = on ] ;;
     reviewer) local v; v="$(get_c reviewer)"; [ -n "$v" ] && [ "$v" != off ] ;;
+    refactorer) local v; v="$(get_c refactor)"; [ -n "$v" ] && [ "$v" != off ] ;;
     *) return 0 ;;
   esac
 }
@@ -134,7 +138,7 @@ run_profiles() {
   case "$role" in
     planner) list="$allowed"; [ "$d" = auto ] && list=auto ;;
     executor) p="$(front_value "$ROOT/$plan" profile)"; [ -n "$p" ] || p="$d"; list="$p" ;;
-    verifier|acceptance|reviewer)
+    verifier|acceptance|reviewer|refactorer)
       while IFS= read -r f; do
         [ -n "$f" ] || continue
         p="$(front_value "$ROOT/.gsd/phases/$phase/$f" profile)"; [ -n "$p" ] || p="$d"
@@ -206,6 +210,22 @@ check_conf() {  # check_conf <file> -> prints errors
     x="$(get_c "$r.effort" "$f")"; in_list "$x" "low medium high xhigh max" || echo "$r.effort must be low|medium|high|xhigh|max (got '$x')"
   done
   x="$(get_c plan_check.retries "$f")"; [ -z "$x" ] || in_list "$x" "0 1" || echo "plan_check.retries must be 0 or 1 (got '$x')"
+  x="$(get_c refactor "$f")"; [ -z "$x" ] || in_list "$x" "off manual auto" || echo "refactor must be off|manual|auto (got '$x')"
+  if [ -n "$x" ] && [ "$x" != off ]; then
+    e="$(get_c refactorer.engine "$f")"; m="$(get_c refactorer.model "$f")"
+    if [ "$e" = gemini ]; then
+      in_list "$m" "flash pro inherit" || echo "refactorer.model must be flash, pro or inherit for a gemini role (got '$m')"
+    elif [ "$e" = claude ]; then
+      printf '%s' "$m" | grep -Eq '^claude-[a-z0-9.-]+$' || echo "refactorer.model must be a claude model id like claude-sonnet-5-5 (got '$m')"
+      x="$(get_c refactorer.effort "$f")"; in_list "$x" "low medium high xhigh max" || echo "refactorer.effort must be low|medium|high|xhigh|max (got '$x')"
+    else echo "refactorer.engine must be gemini or claude (got '$e')"; fi
+    x="$(get_c refactor.escalation "$f")"; [ -z "$x" ] || in_list "$x" "off ask auto" || echo "refactor.escalation must be off|ask|auto (got '$x')"
+    if [ -n "$x" ] && [ "$x" != off ]; then
+      m="$(get_c refactor.escalation.model "$f")"
+      printf '%s' "$m" | grep -Eq '^claude-[a-z0-9.-]+$' || echo "refactor.escalation.model must be a claude model id like claude-sonnet-5-5 (got '$m')"
+      x="$(get_c refactor.escalation.effort "$f")"; in_list "$x" "low medium high xhigh max" || echo "refactor.escalation.effort must be low|medium|high|xhigh|max (got '$x')"
+    fi
+  fi
   x="$(get_c deps.check "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "deps.check must be on|off (got '$x')"
   x="$(get_c deps.auto "$f")"; [ -z "$x" ] || in_list "$x" "off dev" || echo "deps.auto must be off|dev (got '$x')"
   x="$(get_c deps.registry "$f")"; [ -z "$x" ] || in_list "$x" "on off" || echo "deps.registry must be on|off (got '$x')"
@@ -244,7 +264,7 @@ label_of() {
 table() {
   local r
   printf '%s\n%s' "| Role | Runs as | Model | Launch |" "|------|---------|-------|--------|"
-  for r in $ROLES $EXTRA_ROLES; do
+  for r in $ROLES $OPT_ROLES $EXTRA_ROLES; do
     role_enabled "$r" || continue
     if [ "$(role_engine "$r")" = claude ]; then
       printf '\n| %s | Claude via `claude -p` | %s | `claude-run --role %s` |' "$(title_of "$r")" "$(label_of "$r")" "$r"
@@ -370,7 +390,7 @@ set_model() {  # set_model <text file> <file label> <alias> -> new text on stdou
 # STAGE/files/<rel> = desired content; STAGE/delete = rel paths to delete; STAGE/created = rel paths created
 build_plan() {
   STAGE="$(mktemp -d)"; mkdir -p "$STAGE/files"; : > "$STAGE/delete"; : > "$STAGE/created"; : > "$STAGE/errors"
-  local kind f1 f2 f3 f4 f5 f6 f7 cur dst tpl role eng body vars alias cond k v
+  local kind f1 f2 f3 f4 f5 f6 f7 cur dst tpl role eng body vars alias cond k v c ok
   while IFS='|' read -r kind f1 f2 f3 f4 f5 f6 f7; do
     kind="${kind%$'\r'}"; f7="${f7%$'\r'}"
     case "$kind" in ''|\#*) continue;; esac
@@ -407,8 +427,17 @@ build_plan() {
         if set_model "$cur" "$f1" "$alias" > "$STAGE/out" 2>"$STAGE/err"; then mv "$STAGE/out" "$dst"
         else echo "model|$f1: $(cat "$STAGE/err")" >> "$STAGE/errors"; fi ;;
       file)
-        cond="$f3"; k="${cond%%=*}"; v="${cond#*=}"
-        if [ "$cond" = always ] || [ "$(get_c "$k")" = "$v" ]; then
+        # one or more key=value / key!=value conditions joined by "," (all must hold), or always
+        cond="$f3"; ok=1
+        if [ "$cond" != always ]; then
+          for c in $(printf '%s' "$cond" | tr ',' ' '); do
+            case "$c" in
+              *!=*) k="${c%%!=*}"; v="${c#*!=}"; { [ -n "$(get_c "$k")" ] && [ "$(get_c "$k")" != "$v" ]; } || ok=0 ;;
+              *) k="${c%%=*}"; v="${c#*=}"; [ "$(get_c "$k")" = "$v" ] || ok=0 ;;
+            esac
+          done
+        fi
+        if [ "$ok" = 1 ]; then
           [ -f "$ROOT/$f1" ] || echo "$f1" >> "$STAGE/created"
           mkdir -p "$(dirname "$dst")"
           expand "$RUNTIME_DIR/blocks/$f2" > "$dst" 2>"$STAGE/err" || echo "file|$f1: $(cat "$STAGE/err")" >> "$STAGE/errors"
@@ -471,6 +500,9 @@ level_lines() {
 # apply_level <conf file> <level> [keys to keep...]: write the level's values, except the kept keys
 apply_level() {
   local f="$1" lv="$2" e k v; shift 2
+  if [ -z "$(get_c refactorer.engine "$f")" ] && level_lines "$lv" | awk -F '\t' '$2 == "refactor" { f = 1 } END { exit !f }'; then
+    conf_put "$f" refactorer.engine gemini
+  fi
   while IFS='	' read -r e k v; do
     [ -n "$k" ] || continue
     in_list "$k" "$*" && continue
@@ -790,6 +822,14 @@ EOF
 $(worktrees)
 EOF
   [ $dry -eq 0 ] && git -C "$ROOT" worktree prune >/dev/null 2>&1
+  # a refactor whose commits were never checked (the chat skipped the gate): check them now
+  if [ $dry -eq 0 ] && [ -f "$CONF" ] && [ -d "$STATE_DIR" ]; then
+    for p in $(cd "$STATE_DIR" && ls -1 2>/dev/null | sed -n 's/^refactor-\(.*\)\.state$/\1/p' | LC_ALL=C sort); do
+      [ "$(get_c status "$(ref_state "$p")")" = prepared ] || continue
+      echo "gsd-hyb > the refactor of phase $p was never checked: running its gate"
+      ref_gate "$p" unknown | sed 's/^/gsd-hyb > /'
+    done
+  fi
   # Phase close: commit GSD phase artifacts the workflow left uncommitted (plans, summaries, reports)
   # one commit per phase: GSD-STYLE scopes phase work with the phase number
   if [ -d "$ROOT/.gsd/phases" ]; then
@@ -803,6 +843,7 @@ EOF
     'BEGIN { printf "gsd-hyb cleanup: %s %d subagent worktree(s), %.1f MB freed; %d kept.\n", v, r, k / 1048576, nk }'
   [ -n "$kept" ] && printf '%s\n' "$kept" | sed '/^$/d'
   [ $dry -eq 0 ] && [ -f "$CONF" ] && [ -f "$ROOT/.gsd/ROADMAP.md" ] && handoff_write
+  [ $dry -eq 0 ] && [ -f "$CONF" ] && ref_offer
   return 0
 }
 
@@ -891,6 +932,9 @@ check_run_args() {
     debugger) usage="claude-run --role debugger [--debug-state .gsd/DEBUG.md]" ;;
     acceptance|reviewer) usage="claude-run --role $role --phase <N>"
       [ -z "$phase" ] && add_err "--phase is required" ;;
+    refactorer) usage="claude-run --role refactorer --phase <N> [--mode escalation]"
+      in_list "$mode" "standard escalation" || add_err "--mode must be standard or escalation"
+      [ -z "$phase" ] && add_err "--phase is required" ;;
     escalation) usage="claude-run --role escalation --phase <N>   |   claude-run --role escalation --debug-state .gsd/DEBUG.md"
       [ -z "$phase" ] && [ $has_dbg -eq 0 ] && add_err "--phase or --debug-state is required" ;;
   esac
@@ -908,17 +952,24 @@ cmd_claude_run() {
   local role model effort perm mode billing_mode billing phase plan dbg prompt pf out err code budget
   local parsed is_err cost models result errtext started secs limit_rx st msg c
   role="$(opt role "$@")"
-  in_list "$role" "$ROLES $EXTRA_ROLES" || { echo "status: error"; echo "error: --role must be one of $ROLES $EXTRA_ROLES"; exit 1; }
+  in_list "$role" "$ROLES $OPT_ROLES $EXTRA_ROLES" || { echo "status: error"; echo "error: --role must be one of $ROLES $OPT_ROLES $EXTRA_ROLES"; exit 1; }
   role_enabled "$role" || { echo "status: error"; echo "error: role $role is off in .agents/gsd-hyb/config"; exit 1; }
-  [ "$(role_engine "$role")" = claude ] || { echo "status: error"; echo "error: role $role is not routed to claude in .agents/gsd-hyb/config"; exit 1; }
+  # the refactorer's one escalation always runs on Claude (refactor.escalation=ask|auto)
+  local resc=""; [ "$role" = refactorer ] && [ "$(opt mode "$@")" = escalation ] && resc=1
+  if [ -n "$resc" ]; then
+    [ "$(ref_esc)" != off ] || { echo "status: error"; echo "error: refactor.escalation is off in .agents/gsd-hyb/config"; exit 1; }
+  else
+    [ "$(role_engine "$role")" = claude ] || { echo "status: error"; echo "error: role $role is not routed to claude in .agents/gsd-hyb/config"; exit 1; }
+  fi
   command -v claude >/dev/null 2>&1 || { echo "status: error"; echo "error: the claude CLI is not installed or not on PATH"; exit 1; }
   [ -n "$(json_tool)" ] || { echo "status: error"; echo "error: claude-run needs python3, python or node to read Claude's JSON output"; exit 1; }
   model="$(get_c "$role.model")"; effort="$(get_c "$role.effort")"
+  if [ -n "$resc" ]; then model="$(get_c refactor.escalation.model)"; effort="$(get_c refactor.escalation.effort)"; fi
   perm="$(get_c claude.permission.readonly)"; in_list "$role" "$CODE_ROLES" && perm="$(get_c claude.permission.code)"
   [ "$role" = acceptance ] && perm=dontAsk   # sandboxed: it may read and write only its own folder
   billing_mode="$(get_c claude.billing)"; budget="$(get_c claude.max_budget_usd)"
   phase="$(opt phase "$@")"; plan="$(opt plan "$@")"; dbg="$(opt debug-state "$@")"; mode="$(opt mode "$@")"
-  if [ -z "$mode" ]; then [ "$role" = researcher ] && mode=research; [ "$role" = planner ] && mode=standard; fi
+  if [ -z "$mode" ]; then [ "$role" = researcher ] && mode=research; in_list "$role" "planner refactorer" && mode=standard; fi
   check_run_args "$role" "$mode" "$phase" "$plan" "$@"
   local profs
   profs="$(run_profiles "$role" "$phase" "$plan")" || { echo "status: error"; echo "error: $profs"; exit 1; }
@@ -947,9 +998,25 @@ continuation: $cprel   (the user answered this plan's checkpoint: see GSD-HYB ch
       echo "----"; echo "status: skipped"; exit 0
     fi
   fi
+  # the refactorer works from the findings the scripts gathered: none, no call
+  if [ "$role" = refactorer ]; then
+    local ratt=1 rsf rtmp; [ -n "$resc" ] && ratt=2
+    rsf="$(ref_state "$phase")"
+    if [ "$(get_c status "$rsf")" != prepared ] || [ "$(get_c attempt "$rsf")" != "$ratt" ] \
+        || [ "$(get_c pre "$rsf")" != "$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)" ]; then
+      rtmp="$(mktemp)"; ref_prep "$phase" "$ratt" 0 > "$rtmp"; sed 's/^/gsd-hyb > /' "$rtmp"; rm -f "$rtmp"
+      case "$REF_ST" in
+        skipped) echo "----"; echo "status: skipped"; exit 0 ;;
+        refused) echo "----"; echo "status: refused"; echo "error: $REF_ERR"; exit 1 ;;
+      esac
+    fi
+  fi
   # build the prompt in a file: command substitution would drop the newlines between the parts
   pf="$(mktemp)"; out="$(mktemp)"; err="$(mktemp)"
   if in_list "$role" "$EXTRA_ROLES"; then slurp "$RUNTIME_DIR/prompts/$role.md" > "$out"
+  elif [ "$role" = refactorer ]; then
+    { printf 'Invocation:\n\n```\nphase: {{PHASE}}\ninput: .gsd/phases/{{PHASE}}/REFACTOR-INPUT.md\n```\n\n'
+      slurp "$RUNTIME_DIR/prompts/refactorer.md"; } > "$out"
   else { slurp "$RUNTIME_DIR/prompts/_common.md"; slurp "$RUNTIME_DIR/prompts/$role.md"; } > "$out"; fi
   # shellcheck disable=SC2086
   profile_prompt "$role" $profs >> "$out"
@@ -1025,6 +1092,24 @@ EOF
   if [ -n "$models" ]; then
     echo "gsd-hyb > models used: $models"
     case ", $models, " in *", $model, "*) ;; *) echo "gsd-hyb > WARNING: configured model $model does not appear in the models used";; esac
+  fi
+  # the refactorer's commits are checked by the gate whatever the reply says (even on an error)
+  if [ "$role" = refactorer ]; then
+    st=error
+    if [ $is_err -eq 0 ]; then
+      st="$(printf '%s\n' "$result" | sed -n 's/^[[:space:]]*`*[[:space:]]*status:[[:space:]]*\([A-Za-z_-]*\).*/\1/p' | tail -n 1 | tr 'A-Z' 'a-z')"
+      [ -n "$st" ] || st=unknown
+    fi
+    c="$(mktemp)"; ref_gate "$phase" "$st" > "$c"; sed 's/^/gsd-hyb > /' "$c"; rm -f "$c"
+    echo "----"
+    if [ $is_err -eq 1 ]; then echo "error: $(printf '%s' "$errtext" | tr -s '\r\n\t ' ' ')"; else printf '%s\n' "$result"; fi
+    ref_contract "$phase"
+    if [ "$REF_NEXT" = escalate ] && [ -z "$resc" ]; then
+      echo "gsd-hyb > refactor.escalation=auto: one more attempt on $(ref_esc_label)"
+      exec "${BASH:-bash}" "$RUNTIME_DIR/gsd-hyb.sh" claude-run --role refactorer --phase "$phase" --mode escalation
+    fi
+    [ "$REF_NEXT" != error ] || exit 1
+    exit 0
   fi
   if [ $is_err -eq 1 ]; then echo "----"; echo "status: error"; echo "error: $(printf '%s' "$errtext" | tr -s '\r\n\t ' ' ')"; exit 1; fi
   st="$(printf '%s\n' "$result" | sed -n 's/^[[:space:]]*`*[[:space:]]*status:[[:space:]]*\([A-Za-z_-]*\).*/\1/p' | tail -n 1 | tr 'A-Z' 'a-z')"
@@ -2205,6 +2290,208 @@ precheck_deps() {
   rm -f "$sec"
 }
 
+# ---- refactor: /refactor N cleans up a verified phase without changing what it does. "refactor
+# --phase N" gathers the findings (no model) into REFACTOR-INPUT.md; the refactorer makes one
+# commit per change; "refactor --phase N --gate" runs precheck again and undoes, newest first, every
+# commit that adds a failure or changes a file outside the phase. At most two attempts: the
+# refactorer, then one on Claude (refactor.escalation). State in .gsd-hyb/refactor-<N>.state.
+
+refactor_on() { local v; v="$(get_c refactor)"; [ -n "$v" ] && [ "$v" != off ]; }
+# GSD's own files: they may stay uncommitted, and the refactor never touches or restores them
+REF_GSD_RX='^(\.(gsd|agents|agent|gemini|gsd-hyb)/|(PROJECT_RULES\.md|GSD-STYLE\.md|\.gitignore|model_capabilities\.yaml|VERSION)$)'
+refactortools() { "$CODE_PY" "$RUNTIME_DIR/tools/refactortools.py" "$@" | tr -d '\r'; }
+ref_state() { printf '%s' "$STATE_DIR/refactor-$1.state"; }
+ref_esc() { local v; v="$(get_c refactor.escalation)"; printf '%s' "${v:-off}"; }
+ref_esc_label() { printf '%s (%s)' "$(claude_name "$(get_c refactor.escalation.model)")" "$(cap "$(get_c refactor.escalation.effort)")"; }
+# ref_label <attempt>: the model that makes that attempt
+ref_label() { if [ "$1" = 2 ]; then ref_esc_label; else label_of refactorer; fi; }
+
+# ref_prep <phase> <attempt> <force 0|1>: checks, a fresh precheck and REFACTOR-INPUT.md; prints
+# report lines and sets REF_ST (ready | skipped | refused) and REF_ERR
+ref_prep() {
+  local phase="$1" att="$2" force="$3" sf dirty res state cmd out t filesf base n opt c pre
+  REF_ST=refused; REF_ERR=""
+  sf="$(ref_state "$phase")"
+  if [ "$att" = 2 ]; then
+    if [ "$(ref_esc)" = off ]; then REF_ERR="refactor.escalation=off: no second attempt"; return 0; fi
+    if [ "$(get_c status "$sf")" != done ] || [ "$(get_c attempt "$sf")" != 1 ] || ! in_list "$(get_c result "$sf")" "red partial blocked"; then
+      REF_ERR="phase $phase has no first attempt that broke a check or was blocked: nothing to escalate"; return 0; fi
+  elif [ "$force" != 1 ] && [ "$(front_value "$ROOT/.gsd/phases/$phase/VERIFICATION.md" status)" != passed ]; then
+    REF_ERR="phase $phase is not verified (VERIFICATION.md has no status: passed): verify it first, or run /refactor $phase --force"; return 0
+  fi
+  code_profile_phase "$phase" || { REF_ERR="refactor applies only to phases with code or data plans"; return 0; }
+  deps_py || { REF_ERR="refactor needs Python 3"; return 0; }
+  [ "$(git -C "$ROOT" rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || { REF_ERR="refactor needs a git repository"; return 0; }
+  code_init
+  res="$(code_resolve test)"; state="${res%%	*}"; res="${res#*	}"; cmd="${res%%	*}"
+  case "$state" in auto|set) ;; *) REF_ERR="no test suite to run (code.test: $state): no tests, no refactor; set code.test=<command>"; return 0 ;; esac
+  dirty="$(git -C "$ROOT" -c core.quotepath=off status --porcelain 2>/dev/null | tr -d '\r' | cut -c4- \
+    | grep -Ev "$REF_GSD_RX" | head -n 1)"
+  [ -z "$dirty" ] || { REF_ERR="uncommitted changes in the project (first: $dirty): commit or stash them first"; return 0; }
+  mkdir -p "$STATE_DIR"; out="$(mktemp)"
+  precheck_run "$phase" 300 > "$out"
+  head -n 1 "$out"
+  t="$(refactortools tests "$ROOT" "$phase")"
+  if [ "$t" != pass ]; then
+    REF_ERR="the test suite is not green (PRECHECK.md, test: ${t#fail }): fix it first"; rm -f "$out"; return 0; fi
+  tail -n +2 "$out" > "$STATE_DIR/refactor-$phase.fails"; rm -f "$out"
+  # the files the phase's commits changed, and the files its plans name
+  base="$(code_base "$phase")"; filesf="$(mktemp)"
+  { [ -z "$base" ] || git -C "$ROOT" -c core.quotepath=off diff --name-only "$base" HEAD 2>/dev/null | tr -d '\r'
+    phase_plan_files "$phase"; } > "$filesf"
+  res="$(refactortools input "$ROOT" "$phase" "$att" "$filesf" "$cmd")"; rm -f "$filesf"
+  n="$(printf '%s\n' "$res" | head -n 1 | cut -d' ' -f2)"; opt="$(printf '%s\n' "$res" | head -n 1 | cut -d' ' -f3)"
+  if [ "${n:-0}" = 0 ]; then
+    c="$(save_gsd_artifacts "docs(phase-$phase): precheck" 0 ".gsd/phases/$phase")"; [ -n "$c" ] && echo "$c"
+    echo "refactor: no findings in phase $phase$([ "${opt:-0}" != 0 ] && printf ' (%s optional only)' "$opt"): nothing to do, no tokens used"
+    rm -f "$sf"; REF_ST=skipped; return 0
+  fi
+  printf '%s\n' "$res" | tail -n +2
+  c="$(save_gsd_artifacts "docs(phase-$phase): refactor input" 0 ".gsd/phases/$phase")"; [ -n "$c" ] && echo "$c"
+  pre="$(git -C "$ROOT" rev-parse HEAD)"
+  printf 'phase=%s\nattempt=%s\npre=%s\nstatus=prepared\n' "$phase" "$att" "$pre" > "$sf"
+  echo "refactor: $n finding(s) -> .gsd/phases/$phase/REFACTOR-INPUT.md (attempt $att on $(ref_label "$att"))"
+  REF_ST=ready
+}
+
+# ref_gate <phase> <refactorer status>: checks the refactor commits since the prepared base,
+# undoes the ones that fail, writes REFACTOR.md; prints report lines and sets REF_NEXT, REF_KEPT,
+# REF_REV (REF_NEXT=error when nothing was prepared)
+ref_gate() {
+  local phase="$1" ast="$2" sf att pre log line rest k sha reason now out cmp f i h c rep
+  sf="$(ref_state "$phase")"; REF_NEXT=error; REF_KEPT=0; REF_REV=0
+  if [ "$(get_c status "$sf")" != prepared ]; then echo "refactor: nothing to check in phase $phase (run refactor --phase $phase first)"; return 0; fi
+  deps_py || { echo "refactor: the gate needs Python 3"; return 0; }
+  att="$(get_c attempt "$sf")"; pre="$(get_c pre "$sf")"
+  log="$(mktemp)"; now="$(mktemp)"; out="$(mktemp)"
+  printf 'pre\t%s\n' "$(git -C "$ROOT" rev-parse --short "$pre" 2>/dev/null)" > "$log"
+  # what the refactorer left uncommitted is dropped (the project was clean when it started; GSD's
+  # own files are left as they are)
+  git -C "$ROOT" reset -q >/dev/null 2>&1
+  git -C "$ROOT" checkout -q HEAD -- . ':(exclude).gsd' ':(exclude).agents' ':(exclude).agent' ':(exclude).gemini' \
+    ':(exclude)PROJECT_RULES.md' ':(exclude)GSD-STYLE.md' ':(exclude).gitignore' ':(exclude)model_capabilities.yaml' ':(exclude)VERSION' >/dev/null 2>&1
+  git -C "$ROOT" -c core.quotepath=off ls-files --others --exclude-standard 2>/dev/null | tr -d '\r' \
+    | grep -Ev "$REF_GSD_RX" | LC_ALL=C sort > "$out"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    rm -f "$ROOT/$f"; printf 'removed\t%s\n' "$f" >> "$log"
+  done < "$out"
+  if ! git -C "$ROOT" merge-base --is-ancestor "$pre" HEAD 2>/dev/null; then
+    printf 'refused\tthe base commit is no longer in the history of HEAD: check the commits by hand\n' >> "$log"
+  else
+    line="$(refactortools scope "$ROOT" "$phase" "$pre")"
+    case "$line" in
+      "#scope nonlinear") printf 'refused\tthe commits since the base include a merge: check them by hand\n' >> "$log" ;;
+      "#scope foreign "*) rest="${line#\#scope foreign }"
+        printf 'refused\tcommit %s is not a refactor commit (%s): check the commits since the base by hand\n' "${rest%% *}" "${rest#* }" >> "$log" ;;
+      "#scope bad "*) rest="${line#\#scope bad }"; k="${rest%% *}"; rest="${rest#* }"; sha="${rest%% *}"; reason="${rest#* }"
+        # undo the commit that leaves the phase's files and every commit after it
+        git -C "$ROOT" log --format='%h%x09%s' "$pre..HEAD" | tr -d '\r' > "$out"
+        i="$(grep -c . "$out")"
+        while IFS='	' read -r h c; do
+          [ -n "$h" ] || continue
+          if [ "$h" = "$sha" ]; then printf 'revert\t%s\t%s\tscope: %s\n' "$h" "$c" "$reason" >> "$log"
+          elif [ "$i" -gt "$((k + 1))" ]; then printf 'revert\t%s\t%s\tafter a commit out of scope\n' "$h" "$c" >> "$log"; fi
+          i=$((i - 1))
+        done < "$out"
+        h="$pre"; [ "$k" = 0 ] || h="$(git -C "$ROOT" rev-list --reverse "$pre..HEAD" | sed -n "${k}p")"
+        ref_undo "$phase" "$h" "$log" ;;
+    esac
+    if ! grep -q '^refused	' "$log"; then
+      # newest first: a commit that adds a failure (or makes one worse) is undone
+      while [ "$(git -C "$ROOT" rev-parse HEAD)" != "$(git -C "$ROOT" rev-parse "$pre")" ]; do
+        h="$(git -C "$ROOT" rev-parse --short HEAD)"
+        precheck_run "$phase" 300 | tail -n +2 > "$now"
+        cmp="$(refactortools failcmp "$STATE_DIR/refactor-$phase.fails" "$now")"
+        if [ -z "$cmp" ]; then echo "gate: $h passes the checks"; break; fi
+        reason="$(printf '%s\n' "$cmp" | head -n 3 | paste -sd ';' - | sed 's/;/; /g')"
+        echo "gate: $h fails ($reason): undone"
+        printf 'revert\t%s\t%s\t%s\n' "$h" "$(git -C "$ROOT" log -1 --format=%s HEAD | tr -d '\r')" "$reason" >> "$log"
+        ref_undo "$phase" HEAD~1 "$log" || break
+      done
+      git -C "$ROOT" log --reverse --format='keep%x09%h%x09%s' "$pre..HEAD" | tr -d '\r' >> "$log"
+    fi
+  fi
+  rep="$(refactortools report "$ROOT" "$phase" "$att" "$(ref_label "$att")" "$ast" "$(ref_esc)" "$(ref_esc_label)" "$log")"
+  rep="$(printf '%s\n' "$rep" | head -n 1)"
+  set -- $rep
+  printf 'phase=%s\nattempt=%s\npre=%s\nstatus=done\nresult=%s\n' "$phase" "$att" "$pre" "$2" > "$sf"
+  REF_KEPT="$3"; REF_REV="$4"; REF_NEXT="$5"
+  c="$(save_gsd_artifacts "docs(phase-$phase): refactor report" 0 ".gsd/phases/$phase")"; [ -n "$c" ] && echo "$c"
+  echo "refactor: $2, $3 commit(s) kept, $4 undone -> .gsd/phases/$phase/REFACTOR.md"
+  rm -f "$log" "$now" "$out"
+}
+
+# ref_undo <phase> <commit> <log>: move the branch back to the commit, keeping uncommitted changes
+# elsewhere (git reset --keep); a failure is logged as refused
+ref_undo() {
+  git -C "$ROOT" checkout -q HEAD -- ".gsd/phases/$1/PRECHECK.md" >/dev/null 2>&1
+  git -C "$ROOT" reset -q --keep "$2" >/dev/null 2>&1 && return 0
+  printf 'refused\tcould not undo the commits after %s: uncommitted changes in the same files\n' "$(git -C "$ROOT" rev-parse --short "$2")" >> "$3"
+  return 1
+}
+
+# ref_contract <phase>: the result block the /refactor workflow routes on
+ref_contract() {
+  echo "----"
+  if [ "$REF_NEXT" = error ]; then echo "status: error"; echo "error: no prepared refactor for phase $1"; return 0; fi
+  echo "status: $(get_c result "$(ref_state "$1")")"
+  echo "kept: $REF_KEPT"; echo "undone: $REF_REV"
+  echo "next: $REF_NEXT"
+  case "$REF_NEXT" in ask|escalate) echo "escalation: claude-run --role refactorer --phase $1 --mode escalation ($(ref_esc_label))" ;; esac
+}
+
+# ref_offer: at phase close with refactor=manual, one line when the closed phase has findings
+ref_offer() {
+  local ph last="" n
+  [ "$(get_c refactor)" = manual ] || return 0
+  while IFS= read -r ph; do [ -n "$ph" ] && [ -f "$ROOT/.gsd/phases/$ph/VERIFICATION.md" ] && last="$ph"; done <<EOF
+$(phases)
+EOF
+  [ -n "$last" ] && [ "$(front_value "$ROOT/.gsd/phases/$last/VERIFICATION.md" status)" = passed ] || return 0
+  [ -f "$ROOT/.gsd/phases/$last/REFACTOR.md" ] && return 0
+  code_profile_phase "$last" && deps_py || return 0
+  n="$(refactortools count "$ROOT" "$last")"
+  [ "${n:-0}" -gt 0 ] || return 0
+  echo "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md): ask the user whether to run /refactor $last now"
+}
+
+# refactor --phase N [--force] | refactor --phase N --gate [--status <word>]
+cmd_refactor() {
+  local u="usage: refactor --phase <N> [--force]   |   refactor --phase <N> --gate [--status <refactorer status>]"
+  local phase="" force=0 gate=0 ast=done c
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --phase) { [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; } || fail "$u"; phase="$2"; shift 2 ;;
+      --status) { [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; } || fail "$u"; ast="$2"; shift 2 ;;
+      --force) force=1; shift ;;
+      --gate) gate=1; shift ;;
+      *) fail "$u" ;;
+    esac
+  done
+  printf '%s' "$phase" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || fail "$u"
+  printf '%s' "$ast" | grep -Eq '^[A-Za-z_-]+$' || fail "$u"
+  [ -f "$CONF" ] || fail "no config"
+  [ -d "$ROOT/.gsd/phases/$phase" ] || fail "phase directory not found: .gsd/phases/$phase"
+  refactor_on || { echo "status: error"; echo "error: refactor is off in .agents/gsd-hyb/config (set refactor=manual)"; exit 1; }
+  ast="$(printf '%s' "$ast" | tr 'A-Z' 'a-z')"
+  if [ "$gate" = 1 ]; then
+    c="$(mktemp)"; ref_gate "$phase" "$ast" > "$c"; cat "$c"; rm -f "$c"
+    ref_contract "$phase"
+    [ "$REF_NEXT" != error ] || exit 1
+    return 0
+  fi
+  c="$(mktemp)"; ref_prep "$phase" 1 "$force" > "$c"; cat "$c"; rm -f "$c"
+  echo "----"
+  case "$REF_ST" in
+    skipped) echo "status: skipped" ;;
+    refused) echo "status: refused"; echo "error: $REF_ERR"; exit 1 ;;
+    ready) echo "status: ready"; echo "input: .gsd/phases/$phase/REFACTOR-INPUT.md"
+      if [ "$(role_engine refactorer)" = claude ]; then echo "next: claude-run --role refactorer --phase $phase"
+      else echo "next: invoke gsd-hyb-refactorer (workspace inherit) with phase: $phase and input: .gsd/phases/$phase/REFACTOR-INPUT.md, then run refactor --phase $phase --gate --status <its status>"; fi ;;
+  esac
+}
+
 # asset --from <image> --to <path> [--size WxH] [--fit cover|contain] [--format F]: copy a generated
 # image into the project at its ASSETS.md size and format (tools/asset.py, Python with Pillow)
 cmd_asset() {
@@ -2591,6 +2878,7 @@ case "$CMD" in
   tools) cmd_tools ;;
   index) cmd_index "$@" ;;
   checkpoint) cmd_checkpoint "$@" ;;
+  refactor) cmd_refactor "$@" ;;
   asset) cmd_asset "$@" || exit $? ;;
   report) cmd_report "$@" ;;
   handoff) cmd_handoff "$@" ;;
@@ -2605,5 +2893,5 @@ case "$CMD" in
   sync) cmd_sync ;;
   cleanup) cmd_cleanup "$@" ;;
   claude-run) cmd_claude_run "$@" ;;
-  *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

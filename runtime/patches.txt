@@ -12,7 +12,8 @@
 # <flags>     optional: "optional" = skip silently when the file does not exist;
 #             "create" = create the file when missing; "if:<key>=<value>" = the block is present
 #             only while the config holds that value (otherwise it is removed).
-# <condition> for file patches: <key>=<value> that must hold in the config, or "always".
+# <condition> for file patches: <key>=<value> or <key>!=<value> (the key set to another value) that
+#             must hold in the config, several joined by "," (all must hold), or "always".
 #
 # GSD version these anchors were verified against: 1.6.0
 
@@ -53,6 +54,9 @@ block|.agent/workflows/execute.md|## 7. Verify Phase Goal|pre-verify-review|pre-
 block|.agent/workflows/execute.md|## 7. Verify Phase Goal|pre-verify-acceptance|pre-verify.md|acceptance||if:acceptance=on
 block|.agent/workflows/verify.md|## 0. Delegate to a Fresh Verifier|route-verifier|route.{engine}.md|verifier|--phase {N}|
 block|.agent/workflows/verify.md|## 5. Handle Results|verify-results|verify-results.{engine}.md|escalation|--phase {N}|
+# refactor=auto: on PASS, /refactor runs before the phase closes (lands above the verdict routing)
+block|.agent/workflows/verify.md|## 5. Handle Results|refactor-auto|refactor-auto.md|||if:refactor=auto
+block|.agent/workflows/execute.md|## 8. Update Roadmap and State|refactor-auto|refactor-auto.md|||if:refactor=auto
 
 # --- debugging and escalation
 block|.agent/workflows/debug.md|## 1b. Delegate to a Fresh Debugger|route-debugger|route.{engine}.md|debugger|--debug-state .gsd/DEBUG.md|
@@ -90,6 +94,8 @@ block|.agents/agents/gsd-debugger.md|# System Prompt|guard|guard.{engine}.md|deb
 file|.agents/rules/gsd-hybrid.md|rule.md|always
 file|.agents/agents/gsd-hyb-escalation.md|escalation-agent.md|escalation.engine=gemini
 file|.agents/agents/gsd-hyb-artist.md|artist-agent.md|artist=on
+file|.agent/workflows/refactor.md|refactor-workflow.md|refactor!=off
+file|.agents/agents/gsd-hyb-refactorer.md|refactorer-agent.md|refactor!=off,refactorer.engine=gemini
 
 # --- pointers and housekeeping
 block|PROJECT_RULES.md|@end|project-rules|project-rules.md|||

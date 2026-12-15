@@ -74,8 +74,11 @@ parity 222/222): `deps-check` on the public registries, GitHub and OSV.dev (keys
 `deps.registry.skip`; fixtures via `GSD_HYB_REGISTRY_FILE`), one researcher `--mode fix` on errors,
 WebSearch/WebFetch for the Claude researcher. Step C is done (2026-12-14; parity 237/237):
 `index` -> `.gsd/CODE_INDEX.md`, `<reuse>` checked by plan-check, PRECHECK "Reuse" (key
-`code.reuse`). Next: step D (`/refactor N`). gsd-hyb
-never installs or chooses tools.
+`code.reuse`). Step D is done (2026-12-15): `/refactor N` (keys `refactor`, `refactorer.*`,
+`refactor.escalation*`; `runtime/tools/refactortools.py`; parity scenario 12, 276/276): refactorer on Gemini
+`flash`, at most one escalation on Claude Sonnet · high, `balanced` never automatic (the chat asks
+at phase close); its models are provisional until the hygiene bench. Phase 7b is complete; next:
+the IDE run of the `quality` level (2.2). gsd-hyb never installs or chooses tools.
 
 ### 2.2 IDE run of the `quality` level (acceptance, reviewer and 7b) — Claude-heavy (medium)
 

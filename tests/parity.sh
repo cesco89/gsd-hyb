@@ -920,6 +920,103 @@ step "set code.reuse=off" set code.reuse=off
 step "precheck (no Reuse section)" precheck --phase 1 --timeout 20
 step "plan-check (reuse not checked)" plan-check --phase 1
 
+# ---------------------------------------------------------------- scenario 12: refactor
+echo; echo "scenario 12: refactor (findings, gate, undo, escalation, scope)"
+P_PS="$WORK/ps12/proj"; P_SH="$WORK/sh12/proj"
+make_project "$P_PS"; make_project "$P_SH"
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd/phases/1" "$d/src" "$d/tools" "$d/tests"
+  printf '# Roadmap\n\n## Phases\n\n### Phase 1: Admin\n**Profile:** code\nAdmin users in src.\n' > "$d/.gsd/ROADMAP.md"
+  # the fake test suite fails while src/calc.py holds the word BROKEN
+  printf 'if grep -q BROKEN src/calc.py; then echo "1 failed"; exit 1; fi\necho "3 passed"\n' > "$d/tools/faketest.sh"
+  printf 'def add(a, b):\n    return a + b\n' > "$d/src/calc.py"
+  printf -- '---\nphase: 1\nplan: 1\nwave: 1\nprofile: code\n---\n<task type="auto"><name>Admin</name><files>src/admin.ts\nsrc/calc.py</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/1-PLAN.md"
+  (cd "$d" && git add -A && gitc commit -qm "chore: project")
+done
+step "init-config C (refactor=manual)" init-config --preset C
+step "set code profile and the fake test suite" set project.profiles=code project.profile=code code.lint=off code.typecheck=off code.format=off "code.test=bash tools/faketest.sh" deps.registry=off
+step "set refactor=sometimes (refused)" set refactor=sometimes
+step "set a claude model on a gemini refactorer (refused)" set refactorer.model=claude-sonnet-5-5
+step "set refactor.escalation=maybe (refused)" set refactor.escalation=maybe
+step "apply (workflow and gemini agent)" apply
+step "status (refactorer row)" status
+step "plan-check (baseline)" plan-check --phase 1
+# the executor: a first version without repeats, and its test
+for d in "$P_PS" "$P_SH"; do
+  printf 'export function admin(raw: string) {\n  return raw.trim();\n}\n' > "$d/src/admin.ts"
+  printf 'from src.calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n' > "$d/tests/test_calc.py"
+  (cd "$d" && git add -A && gitc commit -qm "feat(phase-1): admin")
+done
+step "refactor bad args" refactor --phase x
+step "refactor unknown option" refactor --phase 1 --bogus
+step "refactor before verification (refused)" refactor --phase 1
+step "refactor --force (no findings: skipped)" refactor --phase 1 --force
+step "refactor --gate with nothing prepared (error)" refactor --phase 1 --gate
+for d in "$P_PS" "$P_SH"; do printf -- '---\nphase: 1\nstatus: passed\n---\n\n# Phase 1 verification\n\nPASS\n' > "$d/.gsd/phases/1/VERIFICATION.md"; done
+step "refactor (verified, no findings: skipped)" refactor --phase 1
+# the second version repeats a block (Reuse INFO) and the reviewer asked for two changes
+for d in "$P_PS" "$P_SH"; do
+  { for f in one two; do
+      printf 'export function %sAdmin(raw: unknown) {\n  const a = raw as Record<string, string>;\n  const role = a.role.trim();\n  const level = Number(a.level);\n  const scope = a.scope.split(",");\n  const owner = a.owner.toLowerCase();\n  const team = a.team.toUpperCase();\n  const since = new Date(a.since);\n  const key = `${role}:${owner}`;\n  return { role, level, scope, owner, team, since, key };\n}\n' "$f"
+    done; } > "$d/src/admin.ts"
+  (cd "$d" && git add -A && gitc commit -qm "feat(phase-1): two admins")
+  printf -- '---\nphase: 1\nprofile: code\nstatus: issues\nmust_fix: 0\nshould_fix: 2\n---\n\n# Review\n\n- should-fix src/admin.ts:1 the two admin parsers repeat one block: extract a helper\n- should-fix src/calc.py:1 add has no docstring\n' > "$d/.gsd/phases/1/REVIEW.md"
+  touch "$d/notes.txt"
+done
+step "refactor with an untracked file (refused)" refactor --phase 1
+for d in "$P_PS" "$P_SH"; do
+  rm -f "$d/notes.txt"
+  printf 'def add(a, b):\n    return a + b  # BROKEN\n' > "$d/src/calc.py"; (cd "$d" && git add -A && gitc commit -qm "fix(phase-1): wip")
+done
+step "refactor with red tests (refused)" refactor --phase 1
+for d in "$P_PS" "$P_SH"; do
+  printf 'def add(a, b):\n    return a + b\n' > "$d/src/calc.py"; (cd "$d" && git add -A && gitc commit -qm "fix(phase-1): green")
+done
+step "refactor (ready: input for the gemini refactorer)" refactor --phase 1
+dry_step "claude-run refactorer refused (gemini engine)" claude-run --role refactorer --phase 1
+# the gemini refactorer: one good commit, one that breaks the tests, leftovers
+for d in "$P_PS" "$P_SH"; do
+  printf 'function parse(raw: unknown) {\n  const a = raw as Record<string, string>;\n  return a;\n}\n\nexport const oneAdmin = parse;\nexport const twoAdmin = parse;\n' > "$d/src/admin.ts"
+  (cd "$d" && git add -A && gitc commit -qm "refactor(phase-1): one parser for both admins")
+  printf 'def add(a, b):\n    """Add two numbers."""\n    return a + b  # BROKEN\n' > "$d/src/calc.py"
+  (cd "$d" && git add -A && gitc commit -qm "refactor(phase-1): docstring")
+  printf 'left over\n' > "$d/scratch.tmp"; printf '// wip\n' >> "$d/src/admin.ts"
+done
+step "refactor --gate (one commit undone: partial, ask)" refactor --phase 1 --gate --status done
+dry_step "claude-run refactorer escalation prompt (attempt 2)" claude-run --role refactorer --phase 1 --mode escalation
+# the escalation: a commit that edits a test file, and one after it
+for d in "$P_PS" "$P_SH"; do
+  printf 'from src.calc import add\n\n\ndef test_add():\n    assert True\n' > "$d/tests/test_calc.py"
+  (cd "$d" && git add -A && gitc commit -qm "refactor(phase-1): simpler test")
+  printf 'def add(a, b):\n    """Add two numbers."""\n    return a + b\n' > "$d/src/calc.py"
+  (cd "$d" && git add -A && gitc commit -qm "refactor(phase-1): docstring")
+done
+step "refactor --gate (test file changed: both undone, stop)" refactor --phase 1 --gate --status done
+dry_step "claude-run escalation again (refused: no third attempt)" claude-run --role refactorer --phase 1 --mode escalation
+step "refactor again (attempt 1)" refactor --phase 1
+for d in "$P_PS" "$P_SH"; do
+  printf 'x\n' > "$d/src/extra.py"; (cd "$d" && git add -A && gitc commit -qm "feat: the user's own work")
+done
+step "refactor --gate (not a refactor commit: refused, nothing undone)" refactor --phase 1 --gate --status nochange
+step "refactor (prepared, then left unchecked)" refactor --phase 1
+step "cleanup (runs the gate that never ran)" cleanup
+for d in "$P_PS" "$P_SH"; do (cd "$d" && git rm -q .gsd/phases/1/REFACTOR.md && gitc commit -qm "docs: drop the report"); done
+step "cleanup (offers /refactor 1)" cleanup
+step "set refactor=auto" set refactor=auto
+step "apply (auto blocks in execute and verify)" apply
+step "set the refactorer on claude" set refactorer.engine=claude refactorer.model=claude-sonnet-5-5 refactorer.effort=medium
+step "apply (gemini agent removed)" apply
+dry_step "claude-run refactorer prompt (claude engine)" claude-run --role refactorer --phase 1
+dry_step "claude-run refactorer bad mode" claude-run --role refactorer --phase 1 --mode fix
+step "set refactor=off" set refactor=off
+step "apply (workflow removed)" apply
+step "refactor (off)" refactor --phase 1
+# a gsd-hyb 1.1 config has no refactor keys; a level brings them, with the refactorer on gemini
+for d in "$P_PS" "$P_SH"; do sed -i '/^refactor/d' "$d/.agents/gsd-hyb/config"; done
+step "refactor (1.1 config: off)" refactor --phase 1
+step "set quality.level=quality (adds the refactor keys)" set quality.level=quality
+step "status (quality level)" status
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -5,9 +5,9 @@ Goal: the best trade-off between **result quality** and **token use**, for any k
 
 Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a measurement
 
-Where we are (2026-12-14): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
+Where we are (2026-12-15): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
 its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Open:
-phase 7b (code hygiene, added 2026-12-14; steps A, B and C done, next D), then an IDE run of acceptance and reviewer (level
+phase 7b (code hygiene, added 2026-12-14; steps A, B, C and D done), then an IDE run of acceptance and reviewer (level
 `quality`) that also covers 7b, the hygiene bench (7b) together with bench 2b (`t4`, Gemini runs
 from the IDE), phase 7 and phase 8.
 
@@ -416,18 +416,39 @@ package** (GSD discovery level 1) the planner may write the Dependencies table i
       - Implemented 2026-12-14 (`runtime/tools/indextools.py`): parity scenario 11 (15 steps);
         full parity 237/237.
 
-**D. `/refactor N`** (medium-large; tokens only when there is something to fix)
-- [ ] Key `refactor=off|manual|auto`: `manual` by default, `auto` only at level `quality` (after a
-      passing verifier). New workflow through a `file|` patch, new role `refactorer` (Claude or
-      Gemini, like the others).
-- [ ] Script baseline: `code.test` and `code.lint` must be green, otherwise refuse (no tests, no
-      refactor).
-- [ ] Script input: only the files changed in the phase (`git diff` from the phase start) and the
-      objective findings (duplicates, lint, long functions, `should-fix` in REVIEW.md). **No
+**D. `/refactor N`** (medium-large; tokens only when there is something to fix) — implemented 2026-12-15
+- [x] Key `refactor=off|manual|auto`: `manual` in the presets and at `economy`/`balanced`, `auto`
+      only at level `quality` (after a passing verifier); a config without it is off. New workflow
+      `.agent/workflows/refactor.md` through a `file|` patch (file conditions now accept `!=` and
+      several conditions joined by `,`), new role `refactorer` on either engine
+      (`refactorer.engine`, `.model`, `.effort`; native subagent `gsd-hyb-refactorer`).
+      - Decided 2026-12-15 with the user: `balanced` is never automatic: with `manual`, `cleanup`
+        prints a `refactor:` line when the closed phase has findings and the chat asks the user.
+        Refactorer on Gemini `flash` by default; at most **two attempts**: the refactorer, then one
+        escalation on Claude (`refactor.escalation=off|ask|auto`: economy off, balanced ask,
+        quality auto; `refactor.escalation.model=claude-sonnet-5-5`, `.effort=high`) when the
+        first attempt undid a commit or was blocked. **All refactor models are provisional: the
+        hygiene bench chooses them.**
+- [x] Script baseline: refused without `status: passed` in VERIFICATION.md (`--force` skips it),
+      without a `code.test` command (no tests, no refactor), with uncommitted changes outside
+      GSD's files, or with a red test suite. New lint problems are findings, not a refusal.
+- [x] Script input (`refactor --phase N`, `runtime/tools/refactortools.py`): a fresh precheck;
+      findings = new lint/type problems, `copied:` FAIL, repeats in new code, `should-fix` of
+      REVIEW.md (long functions and new suppressions are optional and never trigger a call); the
+      files the phase's commits and plans name, without test files and GSD's files. **No
       findings, no model call.**
-- [ ] Behaviour-preserving changes only, one `refactor(phase-N)` commit each. Script gate: same
-      tests, plus acceptance checks when present; a red test resets to the baseline. No new
-      verifier run.
+- [x] Behaviour-preserving changes only, one `refactor(phase-N)` commit each. Script gate
+      (`refactor --phase N --gate`; `claude-run` runs it itself; `cleanup` runs a skipped one):
+      leftovers dropped; a commit touching a file outside the list or a test file is undone with
+      every commit after it; then precheck again (tests, lint, reuse, acceptance checks) and every
+      commit that adds a failure is undone, newest first (decided 2026-12-15: keep the longest
+      green prefix instead of resetting everything); a non-refactor commit stops the gate without
+      undoing anything; `git reset --keep`, so GSD's uncommitted files are never touched.
+      `REFACTOR.md` records each attempt. No new verifier run.
+- [x] Parity scenario 12 (39 steps: refusals, skipped, input, gemini and claude paths, partial
+      gate with a red commit, escalation prompt, scope violation on a test file, no third attempt,
+      foreign commit, cleanup gate and offer, auto blocks, 1.1 config); full parity
+      276/276; check-anchors ok (50 checks). The Gemini path and a real refactorer run are checked in the IDE run (2.2).
 
 **Hygiene bench (targeted matrix, decided 2026-12-14).** One code task with 2 phases, phase 2
 designed to need phase 1's functions. Preset C; Claude roles headless (`claude -p`), Gemini roles

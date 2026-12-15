@@ -12,6 +12,7 @@ Run from the project root:
   gsd-hyb.ps1 tools                              the project's code tools: configured and detected
   gsd-hyb.ps1 index [--phase <N>]                public definitions for reuse -> .gsd/CODE_INDEX.md
   gsd-hyb.ps1 checkpoint --phase <N> [--plan <n> --answer "<text>"]   list or answer stopped plans
+  gsd-hyb.ps1 refactor --phase <N> [--force] | --phase <N> --gate [--status S]   /refactor: findings, checks
   gsd-hyb.ps1 asset --from <img> --to <path> [--size WxH] [--fit cover|contain]   place a generated image
   gsd-hyb.ps1 report [--phase <N>]           cost, quota, verification per phase, and advice
   gsd-hyb.ps1 handoff                        write .gsd/HANDOFF.md for the next chat
@@ -45,15 +46,17 @@ $StateDir = Join-Path $Root ".gsd-hyb"
 $Upstream = "https://github.com/toonight/get-shit-done-for-antigravity.git"
 $UpstreamRaw = "https://raw.githubusercontent.com/toonight/get-shit-done-for-antigravity/main"
 $Roles = @("researcher", "planner", "executor", "verifier", "debugger", "escalation")
+# optional role on either engine, off unless its key enables it (refactor=manual|auto)
+$OptRoles = @("refactorer")
 # optional Claude-only roles, off unless their key enables them (acceptance=on, reviewer=<profiles>|all)
 $ExtraRoles = @("acceptance", "reviewer")
 $Agents = @{ researcher = "gsd-researcher"; planner = "gsd-planner"; executor = "gsd-executor";
              verifier = "gsd-verifier"; debugger = "gsd-debugger"; escalation = "gsd-hyb-escalation";
-             acceptance = "claude -p"; reviewer = "claude -p" }
+             refactorer = "gsd-hyb-refactorer"; acceptance = "claude -p"; reviewer = "claude -p" }
 $Titles = @{ researcher = "Research"; planner = "Planning"; executor = "Execution";
              verifier = "Verification"; debugger = "Debugging"; escalation = "Escalation";
-             acceptance = "Acceptance"; reviewer = "Review" }
-$CodeRoles = @("executor", "debugger", "escalation")
+             refactorer = "Refactor"; acceptance = "Acceptance"; reviewer = "Review" }
+$CodeRoles = @("executor", "debugger", "escalation", "refactorer")
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 $PS = "powershell -NoProfile -ExecutionPolicy Bypass -File .agents/gsd-hyb/gsd-hyb.ps1"
 $SH = "bash .agents/gsd-hyb/gsd-hyb.sh"
@@ -189,7 +192,7 @@ function Resolve-RunProfiles($conf, [string]$role, [string]$phase, [string]$plan
     switch ($role) {
         "planner" { $list = $allowed; if ($d -ceq "auto") { $list = @("auto") } }
         "executor" { $p = Get-FrontValue (Join-Path $Root $plan) "profile"; if ($p -eq "") { $p = $d }; $list = @($p) }
-        { @("verifier", "acceptance", "reviewer") -ccontains $_ } {
+        { @("verifier", "acceptance", "reviewer", "refactorer") -ccontains $_ } {
             foreach ($f in (Get-PhaseFiles $phase '-PLAN\.md$')) {
                 $p = Get-FrontValue (Join-Path $Root ".gsd/phases/$phase/$f") "profile"; if ($p -eq "") { $p = $d }
                 if ($list -cnotcontains $p) { $list += $p }
@@ -302,6 +305,22 @@ function Test-Conf($conf) {
         if (@("low", "medium", "high", "xhigh", "max") -notcontains $x) { $err += "$r.effort must be low|medium|high|xhigh|max (got '$x')" }
     }
     $x = Get-C $conf "plan_check.retries"; if ($x -ne "" -and @("0", "1") -cnotcontains $x) { $err += "plan_check.retries must be 0 or 1 (got '$x')" }
+    $x = Get-C $conf "refactor"; if ($x -ne "" -and @("off", "manual", "auto") -cnotcontains $x) { $err += "refactor must be off|manual|auto (got '$x')" }
+    if ($x -ne "" -and $x -cne "off") {
+        $e = Get-C $conf "refactorer.engine"; $m = Get-C $conf "refactorer.model"
+        if ($e -ceq "gemini") {
+            if (@("flash", "pro", "inherit") -cnotcontains $m) { $err += "refactorer.model must be flash, pro or inherit for a gemini role (got '$m')" }
+        } elseif ($e -ceq "claude") {
+            if ($m -cnotmatch '^claude-[a-z0-9.-]+$') { $err += "refactorer.model must be a claude model id like claude-sonnet-5-5 (got '$m')" }
+            $x = Get-C $conf "refactorer.effort"; if (@("low", "medium", "high", "xhigh", "max") -cnotcontains $x) { $err += "refactorer.effort must be low|medium|high|xhigh|max (got '$x')" }
+        } else { $err += "refactorer.engine must be gemini or claude (got '$e')" }
+        $x = Get-C $conf "refactor.escalation"; if ($x -ne "" -and @("off", "ask", "auto") -cnotcontains $x) { $err += "refactor.escalation must be off|ask|auto (got '$x')" }
+        if ($x -ne "" -and $x -cne "off") {
+            $m = Get-C $conf "refactor.escalation.model"
+            if ($m -cnotmatch '^claude-[a-z0-9.-]+$') { $err += "refactor.escalation.model must be a claude model id like claude-sonnet-5-5 (got '$m')" }
+            $x = Get-C $conf "refactor.escalation.effort"; if (@("low", "medium", "high", "xhigh", "max") -cnotcontains $x) { $err += "refactor.escalation.effort must be low|medium|high|xhigh|max (got '$x')" }
+        }
+    }
     $x = Get-C $conf "deps.check"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "deps.check must be on|off (got '$x')" }
     $x = Get-C $conf "deps.auto"; if ($x -ne "" -and @("off", "dev") -cnotcontains $x) { $err += "deps.auto must be off|dev (got '$x')" }
     $x = Get-C $conf "deps.registry"; if ($x -ne "" -and @("on", "off") -cnotcontains $x) { $err += "deps.registry must be on|off (got '$x')" }
@@ -335,6 +354,7 @@ function Get-RoleEngine($conf, [string]$role) { if ($ExtraRoles -ccontains $role
 function Test-RoleEnabled($conf, [string]$role) {
     if ($role -ceq "acceptance") { return ((Get-C $conf "acceptance") -ceq "on") }
     if ($role -ceq "reviewer") { $v = Get-C $conf "reviewer"; return ($v -ne "" -and $v -cne "off") }
+    if ($role -ceq "refactorer") { $v = Get-C $conf "refactor"; return ($v -ne "" -and $v -cne "off") }
     return $true
 }
 function Get-Label($conf, [string]$role) {
@@ -350,7 +370,7 @@ function Get-Label($conf, [string]$role) {
 
 function Get-Table($conf) {
     $rows = @("| Role | Runs as | Model | Launch |", "|------|---------|-------|--------|")
-    foreach ($r in ($Roles + $ExtraRoles)) {
+    foreach ($r in ($Roles + $OptRoles + $ExtraRoles)) {
         if (-not (Test-RoleEnabled $conf $r)) { continue }
         $lab = Get-Label $conf $r
         if ((Get-RoleEngine $conf $r) -eq "claude") {
@@ -514,8 +534,15 @@ function Get-Plan($conf) {
             } elseif ($kind -eq "file") {
                 $target = $f[1]; $tpl = $f[2]; $cond = $f[3]
                 $path = Join-Path $Root $target
+                # one or more key=value / key!=value conditions joined by "," (all must hold), or always
                 $ok = $true
-                if ($cond -ne "always") { $kv = $cond.Split("="); $ok = ((Get-C $conf $kv[0]) -eq $kv[1]) }
+                if ($cond -ne "always") {
+                    foreach ($c in $cond.Split(",")) {
+                        $ne = $c.IndexOf("!=")
+                        if ($ne -gt 0) { $cv = Get-C $conf $c.Substring(0, $ne); if (-not ($cv -ne "" -and $cv -cne $c.Substring($ne + 2))) { $ok = $false } }
+                        else { $eq = $c.IndexOf("="); if ((Get-C $conf $c.Substring(0, $eq)) -ne $c.Substring($eq + 1)) { $ok = $false } }
+                    }
+                }
                 if ($ok) {
                     if (-not (Test-Path $path)) { $created += $path }
                     $new[$path] = Expand-Template (Read-Text (Join-Path $RuntimeDir "blocks/$tpl")) $vars
@@ -758,6 +785,10 @@ function Get-LevelLines([string]$lv) {
 }
 # write a level's values into config text, except the kept keys
 function Set-LevelText([string]$text, [string]$lv, [string[]]$keep) {
+    # a config from before refactor gets the refactorer on gemini, so the level gives it a model
+    if ((Get-C (ConvertFrom-ConfText $text) "refactorer.engine") -eq "" -and @((Get-LevelLines $lv) | Where-Object { $_.k -ceq "refactor" }).Count -gt 0) {
+        $text = Set-ConfText $text "refactorer.engine" "gemini"
+    }
     foreach ($x in (Get-LevelLines $lv)) {
         if ($keep -ccontains $x.k) { continue }
         if ($x.e -ne "*") {
@@ -1159,6 +1190,16 @@ function Invoke-Cleanup {
         foreach ($c in $sync.updated) { Write-Host "  updated $c from $name (previous in .gsd-hyb/sync-backup/$stamp/)" }
     }
     if (-not $dry) { git -C $Root worktree prune 2>$null | Out-Null }
+    # a refactor whose commits were never checked (the chat skipped the gate): check them now
+    if (-not $dry -and (Test-Path $ConfPath) -and (Test-Path -LiteralPath $StateDir -PathType Container)) {
+        $cc = Read-Conf $ConfPath
+        $ids = @(Get-ChildItem -LiteralPath $StateDir -File | ForEach-Object { $_.Name } | Where-Object { $_ -match '^refactor-.+\.state$' } | ForEach-Object { $_.Substring(9, $_.Length - 15) })
+        foreach ($p in (Get-SortedUnique $ids)) {
+            if ((Get-C (Read-Conf (Get-RefState $p)) "status") -cne "prepared") { continue }
+            Write-Host "gsd-hyb > the refactor of phase $p was never checked: running its gate"
+            foreach ($l in (Invoke-RefGate $cc $p "unknown").lines) { Write-Host "gsd-hyb > $l" }
+        }
+    }
     # Phase close: commit GSD phase artifacts the workflow left uncommitted (plans, summaries, reports)
     # one commit per phase: GSD-STYLE scopes phase work with the phase number
     $phasesDir = Join-Path $Root ".gsd/phases"
@@ -1172,6 +1213,7 @@ function Invoke-Cleanup {
     Write-Host (Format-Inv "gsd-hyb cleanup: {0} {1} subagent worktree(s), {2:0.0} MB freed; {3} kept." $verb $removed ($freed / 1MB) $kept.Count)
     foreach ($k in $kept) { Write-Host "  kept $k" }
     if (-not $dry -and (Test-Path $ConfPath) -and (Test-Path -LiteralPath (Join-Path $Root ".gsd/ROADMAP.md"))) { Write-Host (Write-Handoff (Read-Conf $ConfPath)) }
+    if (-not $dry -and (Test-Path $ConfPath)) { $x = Get-RefOffer (Read-Conf $ConfPath); if ($x) { Write-Host $x } }
 }
 
 # ------------------------------------------------------------------ claude-run
@@ -1195,21 +1237,26 @@ function Invoke-ClaudeOnce([string]$exe, [string[]]$cliArgs, [string]$promptFile
 function Invoke-ClaudeRun {
     $o = Get-Opts $Rest
     $role = $o["role"]
-    if (($Roles + $ExtraRoles) -notcontains $role) { Write-Host "status: error"; Write-Host "error: --role must be one of $(($Roles + $ExtraRoles) -join ', ')"; exit 1 }
+    if (($Roles + $OptRoles + $ExtraRoles) -notcontains $role) { Write-Host "status: error"; Write-Host "error: --role must be one of $(($Roles + $OptRoles + $ExtraRoles) -join ', ')"; exit 1 }
     $conf = Read-Conf $ConfPath
     if (-not (Test-RoleEnabled $conf $role)) { Write-Host "status: error"; Write-Host "error: role $role is off in .agents/gsd-hyb/config"; exit 1 }
-    if ((Get-RoleEngine $conf $role) -ne "claude") { Write-Host "status: error"; Write-Host "error: role $role is not routed to claude in .agents/gsd-hyb/config"; exit 1 }
+    # the refactorer's one escalation always runs on Claude (refactor.escalation=ask|auto)
+    $resc = ($role -ceq "refactorer" -and [string]$o["mode"] -ceq "escalation")
+    if ($resc) {
+        if ((Get-RefEsc $conf) -ceq "off") { Write-Host "status: error"; Write-Host "error: refactor.escalation is off in .agents/gsd-hyb/config"; exit 1 }
+    } elseif ((Get-RoleEngine $conf $role) -ne "claude") { Write-Host "status: error"; Write-Host "error: role $role is not routed to claude in .agents/gsd-hyb/config"; exit 1 }
     $exe = (Get-Command claude -ErrorAction SilentlyContinue)
     if (-not $exe) { Write-Host "status: error"; Write-Host "error: the claude CLI is not installed or not on PATH"; exit 1 }
 
     $model = Get-C $conf "$role.model"; $effort = Get-C $conf "$role.effort"
+    if ($resc) { $model = Get-C $conf "refactor.escalation.model"; $effort = Get-C $conf "refactor.escalation.effort" }
     $perm = Get-C $conf "claude.permission.readonly"
     if ($CodeRoles -contains $role) { $perm = Get-C $conf "claude.permission.code" }
     if ($role -eq "acceptance") { $perm = "dontAsk" }   # sandboxed: it may read and write only its own folder
     $billingMode = Get-C $conf "claude.billing"
     $phase = [string]$o["phase"]; $plan = [string]$o["plan"]; $dbg = [string]$o["debug-state"]
     $mode = [string]$o["mode"]
-    if ($mode -eq "") { if ($role -eq "researcher") { $mode = "research" } elseif ($role -eq "planner") { $mode = "standard" } }
+    if ($mode -eq "") { if ($role -eq "researcher") { $mode = "research" } elseif ($role -eq "planner" -or $role -eq "refactorer") { $mode = "standard" } }
 
     # Strict arguments: claude-run builds the prompt itself, so a wrong call must fail before any tokens are spent.
     $usage = @{
@@ -1221,6 +1268,7 @@ function Invoke-ClaudeRun {
         escalation = "claude-run --role escalation --phase <N>   |   claude-run --role escalation --debug-state .gsd/DEBUG.md"
         acceptance = "claude-run --role acceptance --phase <N>"
         reviewer   = "claude-run --role reviewer --phase <N>"
+        refactorer = "claude-run --role refactorer --phase <N> [--mode escalation]"
     }[$role]
     $argErr = @()
     foreach ($k in $o.Keys) {
@@ -1245,6 +1293,10 @@ function Invoke-ClaudeRun {
         }
         { @("verifier", "acceptance", "reviewer") -ccontains $_ } { if ($phase -eq "") { $argErr += "--phase is required" } }
         "escalation" { if ($phase -eq "" -and -not $o.ContainsKey("debug-state")) { $argErr += "--phase or --debug-state is required" } }
+        "refactorer" {
+            if (@("standard", "escalation") -notcontains $mode) { $argErr += "--mode must be standard or escalation" }
+            if ($phase -eq "") { $argErr += "--phase is required" }
+        }
     }
     if ($argErr.Count -eq 0 -and $phase -ne "" -and -not ($role -eq "researcher" -and $mode -eq "map")) {
         $rm = Join-Path $Root ".gsd/ROADMAP.md"
@@ -1285,8 +1337,23 @@ function Invoke-ClaudeRun {
         }
     }
 
+    # the refactorer works from the findings the scripts gathered: none, no call
+    if ($role -ceq "refactorer") {
+        $ratt = "1"; if ($resc) { $ratt = "2" }
+        $rs = Read-Conf (Get-RefState $phase)
+        $head = @(Get-GitLines $Root @("rev-parse", "HEAD")); $hd = ""; if ($head.Count -gt 0) { $hd = $head[0] }
+        if ((Get-C $rs "status") -cne "prepared" -or (Get-C $rs "attempt") -cne $ratt -or (Get-C $rs "pre") -cne $hd) {
+            $rp = Invoke-RefPrep $conf $phase $ratt $false
+            foreach ($l in $rp.lines) { Write-Host "gsd-hyb > $l" }
+            if ($rp.st -ceq "skipped") { Write-Host "----"; Write-Host "status: skipped"; exit 0 }
+            if ($rp.st -ceq "refused") { Write-Host "----"; Write-Host "status: refused"; Write-Host "error: $($rp.err)"; exit 1 }
+        }
+    }
     $vars = @{ PHASE = $phase; PLAN = $plan; MODE = $mode; DEBUG_STATE = $dbg; CONTINUATION = $cont }
     if ($ExtraRoles -ccontains $role) { $prompt = Read-Text (Join-Path $RuntimeDir "prompts/$role.md") }
+    elseif ($role -ceq "refactorer") {
+        $prompt = "Invocation:`n`n``````" + "`nphase: {{PHASE}}`ninput: .gsd/phases/{{PHASE}}/REFACTOR-INPUT.md`n" + "``````" + "`n`n" + (Read-Text (Join-Path $RuntimeDir "prompts/refactorer.md"))
+    }
     else { $prompt = (Read-Text (Join-Path $RuntimeDir "prompts/_common.md")) + (Read-Text (Join-Path $RuntimeDir "prompts/$role.md")) }
     $prompt += Get-ProfilePrompt $conf $role $profs.list
     foreach ($k in $vars.Keys) { $prompt = $prompt.Replace("{{" + $k + "}}", $vars[$k]) }
@@ -1373,6 +1440,28 @@ function Invoke-ClaudeRun {
     if ($used.Count -gt 0) {
         Write-Host "gsd-hyb > models used: $($used -join ', ')"
         if ($used -notcontains $model) { Write-Host "gsd-hyb > WARNING: configured model $model does not appear in the models used" }
+    }
+    # the refactorer's commits are checked by the gate whatever the reply says (even on an error)
+    if ($role -ceq "refactorer") {
+        $st = "error"; $result = ""
+        if (-not $isErr) {
+            $result = [string]$j.result
+            $m = [regex]::Matches($result, '(?m)^\s*`*\s*status:\s*([A-Za-z_-]+)')
+            if ($m.Count -gt 0) { $st = $m[$m.Count - 1].Groups[1].Value.ToLower() } else { $st = "unknown" }
+        }
+        $g = Invoke-RefGate $conf $phase $st
+        foreach ($l in $g.lines) { Write-Host "gsd-hyb > $l" }
+        Write-Host "----"
+        if ($isErr) { Write-Host ("error: " + (($errText -replace '\s+', ' ').Trim())) } else { Write-Host $result.Trim() }
+        Write-RefContract $conf $phase $g
+        if ($g.next -ceq "escalate" -and -not $resc) {
+            Write-Host "gsd-hyb > refactor.escalation=auto: one more attempt on $(Get-RefEscLabel $conf)"
+            $ps = (Get-Process -Id $PID).Path
+            & $ps -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath claude-run --role refactorer --phase $phase --mode escalation
+            exit $LASTEXITCODE
+        }
+        if ($g.next -ceq "error") { exit 1 }
+        exit 0
     }
     if ($isErr) {
         Write-Host "----"
@@ -2620,6 +2709,222 @@ function Invoke-DepsGuard($conf, [string]$phase) {
 }
 
 # tools: the code tools gsd-hyb will run, as configured and as detected
+# ---- refactor: /refactor N cleans up a verified phase without changing what it does. "refactor
+# --phase N" gathers the findings (no model) into REFACTOR-INPUT.md; the refactorer makes one
+# commit per change; "refactor --phase N --gate" runs precheck again and undoes, newest first, every
+# commit that adds a failure or changes a file outside the phase. At most two attempts: the
+# refactorer, then one on Claude (refactor.escalation). State in .gsd-hyb/refactor-<N>.state.
+
+function Test-RefactorOn($conf) { $v = Get-C $conf "refactor"; return ($v -ne "" -and $v -cne "off") }
+# GSD's own files: they may stay uncommitted, and the refactor never touches or restores them
+$RefGsdRx = '^(\.(gsd|agents|agent|gemini|gsd-hyb)/|(PROJECT_RULES\.md|GSD-STYLE\.md|\.gitignore|model_capabilities\.yaml|VERSION)$)'
+function Invoke-RefTool([string[]]$toolArgs) { return @(Invoke-PyTool $script:CodePy "refactortools.py" $toolArgs) }
+function Get-RefState([string]$phase) { return (Join-Path $StateDir "refactor-$phase.state") }
+function Get-RefEsc($conf) { $v = Get-C $conf "refactor.escalation"; if ($v -eq "") { return "off" } return $v }
+function Get-RefEscLabel($conf) {
+    $e = Get-C $conf "refactor.escalation.effort"
+    if ($e.Length -gt 0) { $e = $e.Substring(0, 1).ToUpperInvariant() + $e.Substring(1) }
+    return "$(Get-ClaudeName (Get-C $conf 'refactor.escalation.model')) ($e)"
+}
+# the model that makes an attempt
+function Get-RefLabel($conf, [string]$att) { if ($att -ceq "2") { return (Get-RefEscLabel $conf) } return (Get-Label $conf "refactorer") }
+# run git for its exit code only
+function Invoke-GitQuiet([string[]]$gitArgs) {
+    $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { & git -c core.quotepath=off -C $Root @gitArgs 2>$null | Out-Null; $rc = $LASTEXITCODE }
+    finally { $ErrorActionPreference = $prev }
+    return $rc
+}
+
+# checks, a fresh precheck and REFACTOR-INPUT.md; @{ st = ready | skipped | refused; err; lines }
+function Invoke-RefPrep($conf, [string]$phase, [string]$att, [bool]$force) {
+    $r = @{ st = "refused"; err = ""; lines = @() }
+    $sf = Get-RefState $phase; $s = Read-Conf $sf
+    if ($att -ceq "2") {
+        if ((Get-RefEsc $conf) -ceq "off") { $r.err = "refactor.escalation=off: no second attempt"; return $r }
+        if ((Get-C $s "status") -cne "done" -or (Get-C $s "attempt") -cne "1" -or @("red", "partial", "blocked") -cnotcontains (Get-C $s "result")) {
+            $r.err = "phase $phase has no first attempt that broke a check or was blocked: nothing to escalate"; return $r
+        }
+    } elseif (-not $force -and (Get-FrontValue (Join-Path $Root ".gsd/phases/$phase/VERIFICATION.md") "status") -cne "passed") {
+        $r.err = "phase $phase is not verified (VERIFICATION.md has no status: passed): verify it first, or run /refactor $phase --force"; return $r
+    }
+    if (-not (Test-CodeProfilePhase $conf $phase)) { $r.err = "refactor applies only to phases with code or data plans"; return $r }
+    if (-not (Test-DepsPy)) { $r.err = "refactor needs Python 3"; return $r }
+    if (@(Get-GitLines $Root @("rev-parse", "--is-inside-work-tree")) -notcontains "true") { $r.err = "refactor needs a git repository"; return $r }
+    Initialize-Code
+    $t = Resolve-Code $conf "test"
+    if (@("auto", "set") -cnotcontains $t.state) { $r.err = "no test suite to run (code.test: $($t.state)): no tests, no refactor; set code.test=<command>"; return $r }
+    $dirty = @(Get-GitLines $Root @("status", "--porcelain") | ForEach-Object { $_.TrimEnd("`r").Substring(3) } | Where-Object { $_ -cnotmatch $RefGsdRx })
+    if ($dirty.Count -gt 0) { $r.err = "uncommitted changes in the project (first: $($dirty[0])): commit or stash them first"; return $r }
+    New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
+    $pc = Invoke-PrecheckRun $conf $phase 300
+    $r.lines += $pc[0]
+    $tt = @(Invoke-RefTool @("tests", $Root, $phase))[0]
+    if ($tt -cne "pass") {
+        $x = $tt; if ($x.StartsWith("fail ", [StringComparison]::Ordinal)) { $x = $x.Substring(5) }
+        $r.err = "the test suite is not green (PRECHECK.md, test: $x): fix it first"; return $r
+    }
+    Write-Text (Join-Path $StateDir "refactor-$phase.fails") (Join-Lines @($pc | Select-Object -Skip 1))
+    # the files the phase's commits changed, and the files its plans name
+    $base = Get-CodeBase $phase; $files = @()
+    if ($base -ne "") { $files += @(Get-GitLines $Root @("diff", "--name-only", $base, "HEAD")) }
+    $files += @(Get-PhasePlanFiles $phase)
+    $ff = New-TempFile (Join-Lines $files)
+    $res = @(Invoke-RefTool @("input", $Root, $phase, $att, $ff, $t.cmd))
+    Remove-Item -Force -LiteralPath $ff
+    $h = $res[0].Split(" "); $n = $h[1]; $opt = $h[2]
+    if ($n -ceq "0") {
+        $c = Save-GsdArtifacts @(".gsd/phases/$phase") "docs(phase-$phase): precheck"; if ($c) { $r.lines += $c }
+        $o2 = ""; if ($opt -cne "0") { $o2 = " ($opt optional only)" }
+        $r.lines += "refactor: no findings in phase $phase${o2}: nothing to do, no tokens used"
+        if (Test-Path -LiteralPath $sf -PathType Leaf) { Remove-Item -Force -LiteralPath $sf }
+        $r.st = "skipped"; return $r
+    }
+    $r.lines += @($res | Select-Object -Skip 1)
+    $c = Save-GsdArtifacts @(".gsd/phases/$phase") "docs(phase-$phase): refactor input"; if ($c) { $r.lines += $c }
+    $pre = @(Get-GitLines $Root @("rev-parse", "HEAD"))[0]
+    Write-Text $sf "phase=$phase`nattempt=$att`npre=$pre`nstatus=prepared`n"
+    $r.lines += "refactor: $n finding(s) -> .gsd/phases/$phase/REFACTOR-INPUT.md (attempt $att on $(Get-RefLabel $conf $att))"
+    $r.st = "ready"
+    return $r
+}
+
+# checks the refactor commits since the prepared base, undoes the ones that fail, writes REFACTOR.md;
+# @{ next (error when nothing was prepared); kept; rev; lines }
+function Invoke-RefGate($conf, [string]$phase, [string]$ast) {
+    $g = @{ next = "error"; kept = "0"; rev = "0"; lines = @() }
+    $sf = Get-RefState $phase; $s = Read-Conf $sf
+    if ((Get-C $s "status") -cne "prepared") { $g.lines += "refactor: nothing to check in phase $phase (run refactor --phase $phase first)"; return $g }
+    if (-not (Test-DepsPy)) { $g.lines += "refactor: the gate needs Python 3"; return $g }
+    $att = Get-C $s "attempt"; $pre = Get-C $s "pre"
+    $log = New-Object System.Collections.Generic.List[string]
+    $x = @(Get-GitLines $Root @("rev-parse", "--short", $pre)); $ps = ""; if ($x.Count -gt 0) { $ps = $x[0] }
+    $log.Add("pre`t$ps")
+    # what the refactorer left uncommitted is dropped (the project was clean when it started; GSD's
+    # own files are left as they are)
+    Invoke-GitQuiet @("reset", "-q") | Out-Null
+    Invoke-GitQuiet @("checkout", "-q", "HEAD", "--", ".", ":(exclude).gsd", ":(exclude).agents", ":(exclude).agent", ":(exclude).gemini",
+        ":(exclude)PROJECT_RULES.md", ":(exclude)GSD-STYLE.md", ":(exclude).gitignore", ":(exclude)model_capabilities.yaml", ":(exclude)VERSION") | Out-Null
+    $un = @(Get-GitLines $Root @("ls-files", "--others", "--exclude-standard") | Where-Object { $_ -cnotmatch $RefGsdRx })
+    foreach ($f in (Get-SortedUnique $un)) { Remove-Item -Force -LiteralPath (Join-Path $Root $f); $log.Add("removed`t$f") }
+    if ((Invoke-GitQuiet @("merge-base", "--is-ancestor", $pre, "HEAD")) -ne 0) {
+        $log.Add("refused`tthe base commit is no longer in the history of HEAD: check the commits by hand")
+    } else {
+        $line = @(Invoke-RefTool @("scope", $Root, $phase, $pre))[0]
+        if ($line -ceq "#scope nonlinear") { $log.Add("refused`tthe commits since the base include a merge: check them by hand") }
+        elseif ($line.StartsWith("#scope foreign ", [StringComparison]::Ordinal)) {
+            $rest = $line.Substring(15); $sp = $rest.IndexOf(" ")
+            $log.Add("refused`tcommit $($rest.Substring(0, $sp)) is not a refactor commit ($($rest.Substring($sp + 1))): check the commits since the base by hand")
+        } elseif ($line.StartsWith("#scope bad ", [StringComparison]::Ordinal)) {
+            # undo the commit that leaves the phase's files and every commit after it
+            $pp = $line.Substring(11).Split([char[]]@(' '), 3); $k = [int]$pp[0]; $sha = $pp[1]; $reason = $pp[2]
+            $cl = @(Get-GitLines $Root @("log", "--format=%h%x09%s", "$pre..HEAD"))
+            $i = $cl.Count
+            foreach ($row in $cl) {
+                $hc = $row.Split([char[]]@("`t"), 2); $hh = $hc[0]; $cs = ""; if ($hc.Count -gt 1) { $cs = $hc[1] }
+                if ($hh -ceq $sha) { $log.Add("revert`t$hh`t$cs`tscope: $reason") }
+                elseif ($i -gt ($k + 1)) { $log.Add("revert`t$hh`t$cs`tafter a commit out of scope") }
+                $i--
+            }
+            $tg = $pre; if ($k -gt 0) { $tg = @(Get-GitLines $Root @("rev-list", "--reverse", "$pre..HEAD"))[$k - 1] }
+            Undo-RefCommits $phase $tg $log | Out-Null
+        }
+        if (@($log | Where-Object { $_.StartsWith("refused`t", [StringComparison]::Ordinal) }).Count -eq 0) {
+            # newest first: a commit that adds a failure (or makes one worse) is undone
+            $preFull = @(Get-GitLines $Root @("rev-parse", $pre))[0]
+            while (@(Get-GitLines $Root @("rev-parse", "HEAD"))[0] -cne $preFull) {
+                $hh = @(Get-GitLines $Root @("rev-parse", "--short", "HEAD"))[0]
+                $pc = Invoke-PrecheckRun $conf $phase 300
+                $nf = New-TempFile (Join-Lines @($pc | Select-Object -Skip 1))
+                $cmp = @(Invoke-RefTool @("failcmp", (Join-Path $StateDir "refactor-$phase.fails"), $nf))
+                Remove-Item -Force -LiteralPath $nf
+                if ($cmp.Count -eq 0) { $g.lines += "gate: $hh passes the checks"; break }
+                $reason = (@($cmp | Select-Object -First 3) -join "; ")
+                $g.lines += "gate: $hh fails ($reason): undone"
+                $sj = @(Get-GitLines $Root @("log", "-1", "--format=%s", "HEAD")); $cs = ""; if ($sj.Count -gt 0) { $cs = $sj[0] }
+                $log.Add("revert`t$hh`t$cs`t$reason")
+                if (-not (Undo-RefCommits $phase "HEAD~1" $log)) { break }
+            }
+            foreach ($row in @(Get-GitLines $Root @("log", "--reverse", "--format=keep%x09%h%x09%s", "$pre..HEAD"))) { $log.Add($row) }
+        }
+    }
+    $lf = New-TempFile (Join-Lines $log)
+    $rep = @(Invoke-RefTool @("report", $Root, $phase, $att, (Get-RefLabel $conf $att), $ast, (Get-RefEsc $conf), (Get-RefEscLabel $conf), $lf))[0]
+    Remove-Item -Force -LiteralPath $lf
+    $p = $rep.Split(" ")
+    Write-Text $sf "phase=$phase`nattempt=$att`npre=$pre`nstatus=done`nresult=$($p[1])`n"
+    $g.kept = $p[2]; $g.rev = $p[3]; $g.next = $p[4]
+    $c = Save-GsdArtifacts @(".gsd/phases/$phase") "docs(phase-$phase): refactor report"; if ($c) { $g.lines += $c }
+    $g.lines += "refactor: $($p[1]), $($p[2]) commit(s) kept, $($p[3]) undone -> .gsd/phases/$phase/REFACTOR.md"
+    return $g
+}
+
+# move the branch back to the commit, keeping uncommitted changes elsewhere (git reset --keep); a
+# failure is logged as refused
+function Undo-RefCommits([string]$phase, [string]$to, $log) {
+    Invoke-GitQuiet @("checkout", "-q", "HEAD", "--", ".gsd/phases/$phase/PRECHECK.md") | Out-Null
+    if ((Invoke-GitQuiet @("reset", "-q", "--keep", $to)) -eq 0) { return $true }
+    $x = @(Get-GitLines $Root @("rev-parse", "--short", $to)); $sh = ""; if ($x.Count -gt 0) { $sh = $x[0] }
+    $log.Add("refused`tcould not undo the commits after ${sh}: uncommitted changes in the same files")
+    return $false
+}
+
+# the result block the /refactor workflow routes on
+function Write-RefContract($conf, [string]$phase, $g) {
+    Write-Host "----"
+    if ($g.next -ceq "error") { Write-Host "status: error"; Write-Host "error: no prepared refactor for phase $phase"; return }
+    Write-Host "status: $(Get-C (Read-Conf (Get-RefState $phase)) 'result')"
+    Write-Host "kept: $($g.kept)"; Write-Host "undone: $($g.rev)"
+    Write-Host "next: $($g.next)"
+    if (@("ask", "escalate") -ccontains $g.next) { Write-Host "escalation: claude-run --role refactorer --phase $phase --mode escalation ($(Get-RefEscLabel $conf))" }
+}
+
+# at phase close with refactor=manual, one line when the closed phase has findings
+function Get-RefOffer($conf) {
+    if ((Get-C $conf "refactor") -cne "manual") { return "" }
+    $last = ""
+    foreach ($ph in (Get-Phases)) { if (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$ph/VERIFICATION.md") -PathType Leaf) { $last = $ph } }
+    if ($last -eq "" -or (Get-FrontValue (Join-Path $Root ".gsd/phases/$last/VERIFICATION.md") "status") -cne "passed") { return "" }
+    if (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$last/REFACTOR.md") -PathType Leaf) { return "" }
+    if (-not (Test-CodeProfilePhase $conf $last) -or -not (Test-DepsPy)) { return "" }
+    $n = @(Invoke-RefTool @("count", $Root, $last))[0]
+    if ([int]$n -le 0) { return "" }
+    return "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md): ask the user whether to run /refactor $last now"
+}
+
+# refactor --phase N [--force] | refactor --phase N --gate [--status <word>]
+function Invoke-Refactor {
+    $u = "usage: refactor --phase <N> [--force]   |   refactor --phase <N> --gate [--status <refactorer status>]"
+    $o = Get-Opts $Rest
+    foreach ($k in @($o.Keys)) { if ($k -cne "_" -and @("phase", "status", "force", "gate") -cnotcontains $k) { Fail $u } }
+    if ($o["_"].Count -gt 0) { Fail $u }
+    foreach ($k in @("force", "gate")) { if ($o.ContainsKey($k) -and -not ($o[$k] -is [bool])) { Fail $u } }
+    $phase = ""; if ($o.ContainsKey("phase")) { if ($o["phase"] -is [bool]) { Fail $u }; $phase = [string]$o["phase"] }
+    if ($phase -cnotmatch '^[0-9]+(\.[0-9]+)?$') { Fail $u }
+    $ast = "done"; if ($o.ContainsKey("status")) { if ($o["status"] -is [bool]) { Fail $u }; $ast = [string]$o["status"] }
+    if ($ast -cnotmatch '^[A-Za-z_-]+$') { Fail $u }
+    if (-not (Test-Path $ConfPath)) { Fail "no config" }
+    if (-not (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$phase") -PathType Container)) { Fail "phase directory not found: .gsd/phases/$phase" }
+    $conf = Read-Conf $ConfPath
+    if (-not (Test-RefactorOn $conf)) { Write-Host "status: error"; Write-Host "error: refactor is off in .agents/gsd-hyb/config (set refactor=manual)"; exit 1 }
+    $ast = $ast.ToLowerInvariant()
+    if ($o.ContainsKey("gate")) {
+        $g = Invoke-RefGate $conf $phase $ast
+        foreach ($l in $g.lines) { Write-Host $l }
+        Write-RefContract $conf $phase $g
+        if ($g.next -ceq "error") { exit 1 }
+        return
+    }
+    $r = Invoke-RefPrep $conf $phase "1" $o.ContainsKey("force")
+    foreach ($l in $r.lines) { Write-Host $l }
+    Write-Host "----"
+    if ($r.st -ceq "skipped") { Write-Host "status: skipped"; return }
+    if ($r.st -ceq "refused") { Write-Host "status: refused"; Write-Host "error: $($r.err)"; exit 1 }
+    Write-Host "status: ready"; Write-Host "input: .gsd/phases/$phase/REFACTOR-INPUT.md"
+    if ((Get-RoleEngine $conf "refactorer") -ceq "claude") { Write-Host "next: claude-run --role refactorer --phase $phase" }
+    else { Write-Host "next: invoke gsd-hyb-refactorer (workspace inherit) with phase: $phase and input: .gsd/phases/$phase/REFACTOR-INPUT.md, then run refactor --phase $phase --gate --status <its status>" }
+}
+
 function Invoke-Tools {
     if (-not (Test-Path $ConfPath)) { Fail "no config" }
     $conf = Read-Conf $ConfPath
@@ -2862,6 +3167,7 @@ switch ($Command) {
     "lint" { Invoke-Lint }
     "tools" { Invoke-Tools }
     "checkpoint" { Invoke-Checkpoint }
+    "refactor" { Invoke-Refactor }
     "asset" { Invoke-Asset }
     "report" { Invoke-Report }
     "handoff" { Invoke-Handoff }
@@ -2876,5 +3182,5 @@ switch ($Command) {
     "sync" { Invoke-Sync }
     "cleanup" { Invoke-Cleanup }
     "claude-run" { Invoke-ClaudeRun }
-    default { Get-Content $PSCommandPath -TotalCount 31 | Select-Object -Skip 1; exit 2 }
+    default { Get-Content $PSCommandPath -TotalCount 32 | Select-Object -Skip 1; exit 2 }
 }

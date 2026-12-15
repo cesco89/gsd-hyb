@@ -130,3 +130,12 @@ explicit so that every role applies the same one.
   comments that repeat the code, clever code where plain code would do. These are `should-fix`
   unless they hide a defect. Start from PRECHECK.md, Reuse (repeats, long functions).
 - A must-fix finding names the input that breaks and the expected result.
+
+## refactorer
+
+- Prefer removing code to adding it: reuse an existing function (the finding or CODE_INDEX names
+  it) instead of writing a new one; extract a shared function only when two places really repeat
+  the same logic.
+- Plain names and plain control flow; no new abstraction, option or layer the findings do not
+  call for. Keep each commit small enough that its diff explains itself.
+- A lint or type finding is fixed at its cause, never by silencing the rule.

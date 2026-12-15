@@ -1,7 +1,9 @@
 > **GSD-HYB — routing the verdict.**
 > - **PASS:** after step 6 (commit), close the phase: run `{{PS}} cleanup` (Bash: `{{SH}} cleanup`)
 >   and show its summary to the user. It only removes subagent worktrees already merged and writes
->   `.gsd/HANDOFF.md`; suggest a new chat for the next phase, starting with `/resume`.
+>   `.gsd/HANDOFF.md`; suggest a new chat for the next phase, starting with `/resume`. If its output
+>   has a `refactor:` line, first ask the user that question in one line; on yes, follow
+>   `.agent/workflows/refactor.md` for the phase.
 > - **FAIL, blocking:** escalate instead of writing more gap plans when a must-have that already
 >   failed in a previous verification of this phase (gap closure already executed) fails again,
 >   or the verifier reports a cross-cutting architectural problem. Print
