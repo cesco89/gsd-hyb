@@ -1074,6 +1074,8 @@ EOF
   if [ "$billing" = api ] && [ -z "${GSD_HYB_ANTHROPIC_API_KEY:-}" ]; then
     echo "status: error"; echo "error: claude.billing=api but GSD_HYB_ANTHROPIC_API_KEY is not set (rerun /gsd-hyb for setup help)"; exit 1; fi
   limit_rx='(usage|session|weekly|5-hour)[^.]{0,20}limit|limit[^.]{0,20}(reached|exceeded)|hit your limit|quota|(^|[^0-9])429([^0-9]|$)'
+  # the phase's first snapshot before its first Claude run, so report counts that run too
+  if [ -n "$phase" ] && ! usage_has_phase "$phase"; then usage_snapshot "$phase" start > /dev/null; fi
   started="$(date +%s)"
   echo "gsd-hyb > claude-run role=$role model=$model effort=$effort permission=$perm billing=$billing profile=$(printf '%s' "$profs" | tr ' ' ',')"
   if [ "$billing" = api ] && [ -n "$budget" ]; then claude_once api "$pf" "$out" "$err" "$@" --max-budget-usd "$budget"; else claude_once "$billing" "$pf" "$out" "$err" "$@"; fi
@@ -1343,6 +1345,12 @@ usage_snapshot() {
   mkdir -p "$STATE_DIR"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(now_iso)" "$1" "$2" "$g5" "$gw" "$c5" "$cw" >> "$STATE_DIR/usage.log"
   printf '%s %s %s %s' "$g5" "$gw" "$c5" "$cw"
+}
+
+# usage_has_phase <phase>: true when .gsd-hyb/usage.log already has a snapshot of the phase
+usage_has_phase() {
+  [ -f "$STATE_DIR/usage.log" ] || return 1
+  tr -d '\r' < "$STATE_DIR/usage.log" | awk -F '\t' -v p="$1" '$2 == p { f = 1; exit } END { exit !f }'
 }
 
 cmd_mark() {

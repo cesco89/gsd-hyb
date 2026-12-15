@@ -11,6 +11,8 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   tokens; only with `claude.billing=subscription`). `.gsd-hyb/usage.log` gains two columns
   (older lines stay valid), `report` shows `g5h gweek c5h cweek` per phase and `mark` prints
   both. `GSD_HYB_CLAUDE_USAGE_FILE` (a saved `/usage` text, or `none`) replaces the call in tests.
+  `claude-run` also takes a `start` snapshot before the phase's first Claude run, so `report`
+  counts that run's quota too.
 - **Code tools** for plans with the `code` or `data` profile: the project's own linter, type
   checker, test suite and formatter, run by the scripts (no tokens). gsd-hyb never installs or
   chooses them. Config keys `code.lint`, `code.typecheck`, `code.test`, `code.format`: `auto`

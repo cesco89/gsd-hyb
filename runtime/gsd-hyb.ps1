@@ -1419,6 +1419,8 @@ function Invoke-ClaudeRun {
     if ($billing -eq "api" -and -not $env:GSD_HYB_ANTHROPIC_API_KEY) {
         Write-Host "status: error"; Write-Host "error: claude.billing=api but GSD_HYB_ANTHROPIC_API_KEY is not set (rerun /gsd-hyb for setup help)"; exit 1
     }
+    # the phase's first snapshot before its first Claude run, so report counts that run too
+    if ($phase -ne "" -and -not (Test-UsagePhase $phase)) { Add-UsageSnapshot $phase "start" | Out-Null }
     $started = Get-Date
     Write-Host "gsd-hyb > claude-run role=$role model=$model effort=$effort permission=$perm billing=$billing profile=$profList"
     $a = $cliArgs; if ($billing -eq "api" -and $budget) { $a += @("--max-budget-usd", $budget) }
@@ -1670,6 +1672,13 @@ function Get-ClaudeUsageValues {
 
 # append a quota snapshot to .gsd-hyb/usage.log: time, phase, event, Gemini 5h and weekly left,
 # Claude 5h and weekly left ("-" when unknown); returns the 4 values or $null
+# true when .gsd-hyb/usage.log already has a snapshot of the phase
+function Test-UsagePhase([string]$phase) {
+    $f = Join-Path $StateDir "usage.log"
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $false }
+    foreach ($l in (Get-Lines $f)) { $c = $l.Split("`t"); if ($c.Count -gt 1 -and $c[1] -ceq $phase) { return $true } }
+    return $false
+}
 function Add-UsageSnapshot([string]$phase, [string]$evt) {
     $g = Get-UsageValues; $c = Get-ClaudeUsageValues
     if ($null -eq $g -and $null -eq $c) { return $null }
