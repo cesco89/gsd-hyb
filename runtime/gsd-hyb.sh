@@ -1295,23 +1295,54 @@ try {
 # pct <fraction>: percentage with one decimal, rounded half up (same rule as the PowerShell script)
 pct() { awk -v x="$1" 'BEGIN { t = int(x * 1000 + 0.5); printf "%d.%d", int(t / 10), t % 10 }'; }
 
-# usage_snapshot <phase> <event>: append a Gemini quota snapshot to .gsd-hyb/usage.log
+# claude_usage_values: "<5h left> <week left>" of the Claude subscription as fractions, read from
+# `claude -p "/usage"` (built-in command: no model call, no tokens), or from the text file in
+# GSD_HYB_CLAUDE_USAGE_FILE (none = off). Only with claude.billing=subscription.
+claude_usage_values() {
+  local f="${GSD_HYB_CLAUDE_USAGE_FILE:-}" txt tmo=""
+  [ "$f" = none ] && return 0
+  if [ -n "$f" ]; then [ -f "$f" ] || return 0; txt="$(cat "$f")"
+  else
+    [ -f "$CONF" ] && [ "$(get_c claude.billing)" = subscription ] || return 0
+    command -v claude >/dev/null 2>&1 || return 0
+    command -v timeout >/dev/null 2>&1 && tmo="timeout 60"
+    # shellcheck disable=SC2086
+    txt="$(cd "$ROOT" && MSYS_NO_PATHCONV=1 env -u ANTHROPIC_API_KEY $tmo claude -p "/usage" --output-format text \
+      --no-session-persistence < /dev/null 2>/dev/null)"
+  fi
+  printf '%s\n' "$txt" | tr -d '\r' | LC_ALL=C awk '
+    /^Current session: [0-9]+% used/ { s = $3; sub(/%/, "", s) }
+    /^Current week \(all models\): [0-9]+% used/ { w = $5; sub(/%/, "", w) }
+    END { if (s != "" && w != "") printf "%.6f %.6f\n", (100 - s) / 100, (100 - w) / 100 }'
+}
+
+# usage_snapshot <phase> <event>: append a quota snapshot to .gsd-hyb/usage.log: time, phase,
+# event, Gemini 5h and weekly left, Claude 5h and weekly left ("-" when unknown); prints the 4 values
 # (time, phase, event, 5h remaining, weekly remaining); prints the values, nothing when unavailable
 usage_snapshot() {
-  local v; v="$(usage_values)"; [ -n "$v" ] || return 0
+  local g c g5=- gw=- c5=- cw=-
+  g="$(usage_values)"; c="$(claude_usage_values)"
+  [ -n "$g$c" ] || return 0
+  [ -n "$g" ] && { g5="${g% *}"; gw="${g#* }"; }
+  [ -n "$c" ] && { c5="${c% *}"; cw="${c#* }"; }
   mkdir -p "$STATE_DIR"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$(now_iso)" "$1" "$2" "${v% *}" "${v#* }" >> "$STATE_DIR/usage.log"
-  printf '%s' "$v"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(now_iso)" "$1" "$2" "$g5" "$gw" "$c5" "$cw" >> "$STATE_DIR/usage.log"
+  printf '%s %s %s %s' "$g5" "$gw" "$c5" "$cw"
 }
 
 cmd_mark() {
-  local phase event v
+  local phase event v m
   phase="$(phase_arg "usage: mark --phase <N> [--event <name>]" "$@")" || exit 1
   event="$(opt event "$@")"; event="${event:-mark}"
   printf '%s' "$event" | grep -Eq '^[a-z0-9-]+$' || fail "--event must be lowercase letters, digits or -"
   v="$(usage_snapshot "$phase" "$event")"
-  if [ -z "$v" ]; then echo "mark: Gemini quota unavailable (agy not found or no reply): nothing recorded"; return 0; fi
-  echo "mark: phase $phase, $event: Gemini 5h $(pct "${v% *}")% left, weekly $(pct "${v#* }")% left"
+  if [ -z "$v" ]; then echo "mark: no quota available (agy and claude /usage gave no reply): nothing recorded"; return 0; fi
+  # shellcheck disable=SC2086
+  set -- $v
+  m=""
+  [ "$1" != - ] && m="Gemini 5h $(pct "$1")% left, weekly $(pct "$2")% left"
+  [ "$3" != - ] && m="${m:+$m; }Claude 5h $(pct "$3")% left, weekly $(pct "$4")% left"
+  echo "mark: phase $phase, $event: $m"
 }
 
 # ---- precheck
@@ -2594,38 +2625,43 @@ report_table() {
     $1 == "C" { ph = $10; c = cents($8)
       if (ph != "" && (ph in IX)) { CR[ph]++; CC[ph] += c; if ($3 == "escalation") ES[ph]++ } else { OR++; OC += c }
       next }
-    $1 == "U" { m++; UP[m] = $3; U5[m] = $5 + 0; UW[m] = $6 + 0; next }
-    function gem(ph, W,   f, l, k, s, d, sum, apx) {
-      f = 0; l = 0; for (k = 1; k <= m; k++) if (UP[k] == ph) { if (!f) f = k; l = k }
-      if (!f) return "-"; s = (f > 1) ? f - 1 : f; if (s == l) return "-"
-      sum = 0; apx = ""
-      for (k = s + 1; k <= l; k++) { d = W ? UW[k - 1] - UW[k] : U5[k - 1] - U5[k]; if (d < 0) apx = "~"; else sum += d }
-      GS[W] += sum; GH[W] = 1; return apx pc(sum)
+    $1 == "U" { m++; UP[m] = $3; for (K = 0; K < 4; K++) { uq = $(5 + K); HV[K, m] = (uq != "" && uq != "-"); UV[K, m] = uq + 0 }; next }
+    # quota(ph, K): quota used in phase ph between the snapshots that have value K (0 Gemini 5h,
+    # 1 Gemini weekly, 2 Claude 5h, 3 Claude weekly), counted from the snapshot before the phase
+    function quota(ph, K,   f, l, k, s, d, sum, apx, last) {
+      f = 0; l = 0; for (k = 1; k <= m; k++) if (UP[k] == ph && HV[K, k]) { if (!f) f = k; l = k }
+      if (!f) return "-"
+      s = f; for (k = f - 1; k >= 1; k--) if (HV[K, k]) { s = k; break }
+      if (s == l) return "-"
+      sum = 0; apx = ""; last = s
+      for (k = s + 1; k <= l; k++) if (HV[K, k]) { d = UV[K, last] - UV[K, k]; if (d < 0) apx = "~"; else sum += d; last = k }
+      GS[K] += sum; GH[K] = 1; return apx pc(sum)
     }
-    function row(a, b, c, d, e, f, g, h, i, j, k) { printf "%-6s %-16s %5s %4s %-12s %-8s %4s %7s %3s %7s %7s\n", a, b, c, d, e, f, g, h, i, j, k }
+    function row(a, b, c, d, e, f, g, h, i, j, k, x, y) { printf "%-6s %-16s %5s %4s %-12s %-8s %4s %7s %3s %6s %6s %6s %6s\n", a, b, c, d, e, f, g, h, i, j, k, x, y }
     END {
       print "gsd-hyb report"
       print ""
-      row("phase", "profile", "plans", "gaps", "verification", "1st-pass", "runs", "usd", "esc", "5h", "week")
+      row("phase", "profile", "plans", "gaps", "verification", "1st-pass", "runs", "usd", "esc", "g5h", "gweek", "c5h", "cweek")
       th = (THR ~ /^[0-9]+(\.[0-9]+)?$/) ? cents(THR) : -1
       for (i = 1; i <= n; i++) {
         ph = P[i]; fp = "-"
         if (VS[i] == "passed") fp = (GP[i] > 0) ? "no" : "yes"; else if (VS[i] != "-") fp = "no"
         FP[i] = fp
-        g5 = gem(ph, 0); gw = gem(ph, 1)
+        g5 = quota(ph, 0); gw = quota(ph, 1); c5 = quota(ph, 2); cw = quota(ph, 3)
         if (ONLY != "" && ph != ONLY) continue
-        row(ph, PR[i], PL[i], GP[i], VS[i], fp, CR[ph] + 0, usd(CC[ph] + 0), ES[ph] + 0, g5, gw)
+        row(ph, PR[i], PL[i], GP[i], VS[i], fp, CR[ph] + 0, usd(CC[ph] + 0), ES[ph] + 0, g5, gw, c5, cw)
         tp += PL[i]; tg += GP[i]; tr += CR[ph]; tc += CC[ph]; te += ES[ph]
         if (VS[i] != "-") { tv++; if (fp == "yes") ty++ }
       }
       if (ONLY == "") {
-        if (OR > 0) row("other", "-", "-", "-", "-", "-", OR, usd(OC), "-", "-", "-")
-        row("total", "", tp, tg, "", ty + 0 "/" tv + 0, tr + OR, usd(tc + OC), te, GH[0] ? pc(GS[0]) : "-", GH[1] ? pc(GS[1]) : "-")
+        if (OR > 0) row("other", "-", "-", "-", "-", "-", OR, usd(OC), "-", "-", "-", "-", "-")
+        row("total", "", tp, tg, "", ty + 0 "/" tv + 0, tr + OR, usd(tc + OC), te, GH[0] ? pc(GS[0]) : "-", GH[1] ? pc(GS[1]) : "-", GH[2] ? pc(GS[2]) : "-", GH[3] ? pc(GS[3]) : "-")
       }
       print ""
       print "runs, usd, esc: Claude runs, their cost at list price and escalations (other = runs without"
-      print "a phase). 5h, week: Gemini quota used, in % of the bucket, between the snapshots gsd-hyb takes"
-      print "(~ = the bucket refilled meanwhile, so the value is low). 1st-pass: verified with no gap plans."
+      print "a phase). g5h, gweek and c5h, cweek: Gemini and Claude quota used, in % of the bucket, between"
+      print "the snapshots gsd-hyb takes (~ = the bucket refilled meanwhile, so the value is low; the Claude"
+      print "values cover the whole account, other sessions too). 1st-pass: verified with no gap plans."
       if (!ADV) exit
       # advice: suggestions only; the user decides
       na = 0
@@ -2643,8 +2679,9 @@ report_table() {
           else A[++na] = "debugger: escalation ran " esc " times in the last 3 phases: the debugger often needs help."
         }
       }
-      if (m > 0 && UW[m] < 0.2)
-        A[++na] = "Gemini weekly quota: " pc(UW[m]) "% left. To save it, route the executor to Claude until it refills (`set executor.engine=claude executor.model=claude-sonnet-5-5 executor.effort=medium`)."
+      lw = -1; for (k = m; k >= 1; k--) if (HV[1, k]) { lw = UV[1, k]; break }
+      if (lw >= 0 && lw < 0.2)
+        A[++na] = "Gemini weekly quota: " pc(lw) "% left. To save it, route the executor to Claude until it refills (`set executor.engine=claude executor.model=claude-sonnet-5-5 executor.effort=medium`)."
       print ""
       if (na == 0) { print "advice: none (most rules need 3 verified phases)."; exit }
       print "advice (suggestions only; apply one with /gsd-hyb or the set command, then apply):"

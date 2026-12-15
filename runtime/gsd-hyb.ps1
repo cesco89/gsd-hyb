@@ -1611,12 +1611,54 @@ function Format-Pct($x) { $t = [long][math]::Floor([double]$x * 1000 + 0.5); ret
 
 function ConvertTo-Num([string]$s) { $v = 0.0; if ([double]::TryParse($s, [Globalization.NumberStyles]::Float, $Inv, [ref]$v)) { return $v } return 0.0 }
 
-# append a Gemini quota snapshot to .gsd-hyb/usage.log; returns the values or $null
+# 5h and weekly left of the Claude subscription as fractions, read from `claude -p "/usage"`
+# (built-in command: no model call, no tokens), or from the text file in GSD_HYB_CLAUDE_USAGE_FILE
+# (none = off); $null when unknown. Only with claude.billing=subscription.
+function Get-ClaudeUsageValues {
+    $f = $env:GSD_HYB_CLAUDE_USAGE_FILE
+    if ($f -eq "none") { return $null }
+    $txt = ""
+    if ($f) {
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $null }
+        $txt = Read-Text $f
+    } else {
+        if (-not (Test-Path $ConfPath) -or (Get-C (Read-Conf $ConfPath) "claude.billing") -cne "subscription") { return $null }
+        $exe = Get-Command claude -ErrorAction SilentlyContinue
+        if (-not $exe) { return $null }
+        try {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $exe.Source; $psi.Arguments = '-p "/usage" --output-format text --no-session-persistence'
+            $psi.WorkingDirectory = $Root; $psi.UseShellExecute = $false
+            $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = $Utf8
+            if ($psi.EnvironmentVariables.ContainsKey("ANTHROPIC_API_KEY")) { $psi.EnvironmentVariables.Remove("ANTHROPIC_API_KEY") }
+            $p = [Diagnostics.Process]::Start($psi)
+            $p.StandardInput.Close()
+            $so = $p.StandardOutput.ReadToEndAsync(); $null = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit(60000)) { try { $p.Kill() } catch { }; return $null }
+            $txt = $so.Result
+        } catch { return $null }
+    }
+    $s = $null; $w = $null
+    foreach ($ln in ($txt -split "`n")) {
+        $t = $ln.TrimEnd("`r")
+        if ($t -cmatch '^Current session: ([0-9]+)% used') { $s = [int]$Matches[1] }
+        elseif ($t -cmatch '^Current week \(all models\): ([0-9]+)% used') { $w = [int]$Matches[1] }
+    }
+    if ($null -eq $s -or $null -eq $w) { return $null }
+    return @(((100 - $s) / 100.0).ToString("F6", $Inv), ((100 - $w) / 100.0).ToString("F6", $Inv))
+}
+
+# append a quota snapshot to .gsd-hyb/usage.log: time, phase, event, Gemini 5h and weekly left,
+# Claude 5h and weekly left ("-" when unknown); returns the 4 values or $null
 function Add-UsageSnapshot([string]$phase, [string]$evt) {
-    $v = Get-UsageValues
-    if ($null -eq $v) { return $null }
+    $g = Get-UsageValues; $c = Get-ClaudeUsageValues
+    if ($null -eq $g -and $null -eq $c) { return $null }
+    $v = @("-", "-", "-", "-")
+    if ($null -ne $g) { $v[0] = $g[0]; $v[1] = $g[1] }
+    if ($null -ne $c) { $v[2] = $c[0]; $v[3] = $c[1] }
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
-    [IO.File]::AppendAllText((Join-Path $StateDir "usage.log"), "$(Get-NowIso)`t$phase`t$evt`t$($v[0])`t$($v[1])`n", $Utf8)
+    [IO.File]::AppendAllText((Join-Path $StateDir "usage.log"), "$(Get-NowIso)`t$phase`t$evt`t$($v -join "`t")`n", $Utf8)
     return $v
 }
 
@@ -1626,8 +1668,11 @@ function Invoke-Mark {
     $evt = Get-OptValue $o "event"; if ($evt -eq "") { $evt = "mark" }
     if ($evt -cnotmatch '^[a-z0-9-]+$') { Fail "--event must be lowercase letters, digits or -" }
     $v = Add-UsageSnapshot $phase $evt
-    if ($null -eq $v) { Write-Host "mark: Gemini quota unavailable (agy not found or no reply): nothing recorded"; return }
-    Write-Host "mark: phase $phase, ${evt}: Gemini 5h $(Format-Pct (ConvertTo-Num $v[0]))% left, weekly $(Format-Pct (ConvertTo-Num $v[1]))% left"
+    if ($null -eq $v) { Write-Host "mark: no quota available (agy and claude /usage gave no reply): nothing recorded"; return }
+    $m = @()
+    if ($v[0] -cne "-") { $m += "Gemini 5h $(Format-Pct (ConvertTo-Num $v[0]))% left, weekly $(Format-Pct (ConvertTo-Num $v[1]))% left" }
+    if ($v[2] -cne "-") { $m += "Claude 5h $(Format-Pct (ConvertTo-Num $v[2]))% left, weekly $(Format-Pct (ConvertTo-Num $v[3]))% left" }
+    Write-Host "mark: phase $phase, ${evt}: $($m -join '; ')"
 }
 
 # ---- precheck
@@ -3017,7 +3062,7 @@ function Get-PhaseRows($conf) {
     return ,$rows
 }
 
-function Format-Row { return "{0,-6} {1,-16} {2,5} {3,4} {4,-12} {5,-8} {6,4} {7,7} {8,3} {9,7} {10,7}" -f $args }
+function Format-Row { return "{0,-6} {1,-16} {2,5} {3,4} {4,-12} {5,-8} {6,4} {7,7} {8,3} {9,6} {10,6} {11,6} {12,6}" -f $args }
 
 # the report as lines; $only = one phase or ""
 function Get-ReportLines($conf, [string]$only, [bool]$adv) {
@@ -3034,47 +3079,59 @@ function Get-ReportLines($conf, [string]$only, [bool]$adv) {
     $U = @()
     foreach ($l in (Get-LogLines (Join-Path $StateDir "usage.log"))) {
         $x = $l.Split("`t")
-        $U += ,@{ ph = $(if ($x.Count -gt 1) { $x[1] } else { "" }); a = (ConvertTo-Num $(if ($x.Count -gt 3) { $x[3] } else { "" })); w = (ConvertTo-Num $(if ($x.Count -gt 4) { $x[4] } else { "" })) }
-    }
-    $GS = @{ 0 = 0.0; 1 = 0.0 }; $GH = @{ 0 = $false; 1 = $false }
-    $gem = {
-        param([string]$ph, [int]$W)
-        $f = -1; $l = -1
-        for ($k = 0; $k -lt $U.Count; $k++) { if ($U[$k].ph -ceq $ph) { if ($f -lt 0) { $f = $k }; $l = $k } }
-        if ($f -lt 0) { return "-" }
-        $s = if ($f -gt 0) { $f - 1 } else { $f }
-        if ($s -eq $l) { return "-" }
-        $sum = 0.0; $apx = ""
-        for ($k = $s + 1; $k -le $l; $k++) {
-            $dd = if ($W) { $U[$k - 1].w - $U[$k].w } else { $U[$k - 1].a - $U[$k].a }
-            if ($dd -lt 0) { $apx = "~" } else { $sum += $dd }
+        $hv = @(); $uv = @()
+        for ($j = 0; $j -lt 4; $j++) {
+            $t = if ($x.Count -gt 3 + $j) { $x[3 + $j] } else { "" }
+            $hv += ($t -ne "" -and $t -cne "-"); $uv += (ConvertTo-Num $t)
         }
-        $GS[$W] += $sum; $GH[$W] = $true
+        $U += ,@{ ph = $(if ($x.Count -gt 1) { $x[1] } else { "" }); h = $hv; v = $uv }
+    }
+    $GS = @{ 0 = 0.0; 1 = 0.0; 2 = 0.0; 3 = 0.0 }; $GH = @{ 0 = $false; 1 = $false; 2 = $false; 3 = $false }
+    # quota used in phase $ph between the snapshots that have value $K (0 Gemini 5h, 1 Gemini weekly,
+    # 2 Claude 5h, 3 Claude weekly), counted from the snapshot before the phase
+    $quota = {
+        param([string]$ph, [int]$Q)
+        $f = -1; $l = -1
+        for ($k = 0; $k -lt $U.Count; $k++) { if ($U[$k].ph -ceq $ph -and $U[$k].h[$Q]) { if ($f -lt 0) { $f = $k }; $l = $k } }
+        if ($f -lt 0) { return "-" }
+        $s = $f
+        for ($k = $f - 1; $k -ge 0; $k--) { if ($U[$k].h[$Q]) { $s = $k; break } }
+        if ($s -eq $l) { return "-" }
+        $sum = 0.0; $apx = ""; $last = $s
+        for ($k = $s + 1; $k -le $l; $k++) {
+            if (-not $U[$k].h[$Q]) { continue }
+            $dd = $U[$last].v[$Q] - $U[$k].v[$Q]
+            if ($dd -lt 0) { $apx = "~" } else { $sum += $dd }
+            $last = $k
+        }
+        $GS[$Q] += $sum; $GH[$Q] = $true
         return $apx + (Format-Pct $sum)
     }
     $get = { param($h, $k) if ($h.ContainsKey($k)) { return $h[$k] } return 0 }
     $out = @("gsd-hyb report", "")
-    $out += Format-Row "phase" "profile" "plans" "gaps" "verification" "1st-pass" "runs" "usd" "esc" "5h" "week"
+    $out += Format-Row "phase" "profile" "plans" "gaps" "verification" "1st-pass" "runs" "usd" "esc" "g5h" "gweek" "c5h" "cweek"
     $th = if ($thr -match '^[0-9]+(\.[0-9]+)?$') { Get-Cents $thr } else { -1 }
     $tp = 0; $tg = 0; $tr = 0; $tc = [long]0; $te = 0; $tv = 0; $ty = 0
     foreach ($r in $rows) {
         $ph = $r.phase; $fp = "-"
         if ($r.verify -ceq "passed") { $fp = if ($r.gaps -gt 0) { "no" } else { "yes" } } elseif ($r.verify -cne "-") { $fp = "no" }
         $r.fp = $fp
-        $g5 = & $gem $ph 0; $gw = & $gem $ph 1
+        $g5 = & $quota $ph 0; $gw = & $quota $ph 1; $c5 = & $quota $ph 2; $cw = & $quota $ph 3
         if ($only -ne "" -and $ph -cne $only) { continue }
-        $out += Format-Row $ph $r.profiles $r.plans $r.gaps $r.verify $fp (& $get $CR $ph) (Format-Usd (& $get $CC $ph)) (& $get $ES $ph) $g5 $gw
+        $out += Format-Row $ph $r.profiles $r.plans $r.gaps $r.verify $fp (& $get $CR $ph) (Format-Usd (& $get $CC $ph)) (& $get $ES $ph) $g5 $gw $c5 $cw
         $tp += $r.plans; $tg += $r.gaps; $tr += (& $get $CR $ph); $tc += (& $get $CC $ph); $te += (& $get $ES $ph)
         if ($r.verify -cne "-") { $tv++; if ($fp -ceq "yes") { $ty++ } }
     }
     if ($only -eq "") {
-        if ($OR -gt 0) { $out += Format-Row "other" "-" "-" "-" "-" "-" $OR (Format-Usd $OC) "-" "-" "-" }
-        $out += Format-Row "total" "" $tp $tg "" "$ty/$tv" ($tr + $OR) (Format-Usd ($tc + $OC)) $te $(if ($GH[0]) { Format-Pct $GS[0] } else { "-" }) $(if ($GH[1]) { Format-Pct $GS[1] } else { "-" })
+        if ($OR -gt 0) { $out += Format-Row "other" "-" "-" "-" "-" "-" $OR (Format-Usd $OC) "-" "-" "-" "-" "-" }
+        $tq = @(); for ($j = 0; $j -lt 4; $j++) { $tq += $(if ($GH[$j]) { Format-Pct $GS[$j] } else { "-" }) }
+        $out += Format-Row "total" "" $tp $tg "" "$ty/$tv" ($tr + $OR) (Format-Usd ($tc + $OC)) $te $tq[0] $tq[1] $tq[2] $tq[3]
     }
     $out += ""
     $out += "runs, usd, esc: Claude runs, their cost at list price and escalations (other = runs without"
-    $out += "a phase). 5h, week: Gemini quota used, in % of the bucket, between the snapshots gsd-hyb takes"
-    $out += "(~ = the bucket refilled meanwhile, so the value is low). 1st-pass: verified with no gap plans."
+    $out += "a phase). g5h, gweek and c5h, cweek: Gemini and Claude quota used, in % of the bucket, between"
+    $out += "the snapshots gsd-hyb takes (~ = the bucket refilled meanwhile, so the value is low; the Claude"
+    $out += "values cover the whole account, other sessions too). 1st-pass: verified with no gap plans."
     if (-not $adv) { return ,$out }
     # advice: suggestions only; the user decides
     $A = @()
@@ -3095,8 +3152,9 @@ function Get-ReportLines($conf, [string]$only, [bool]$adv) {
             else { $A += "debugger: escalation ran $esc times in the last 3 phases: the debugger often needs help." }
         }
     }
-    if ($U.Count -gt 0 -and $U[$U.Count - 1].w -lt 0.2) {
-        $A += "Gemini weekly quota: $(Format-Pct $U[$U.Count - 1].w)% left. To save it, route the executor to Claude until it refills (``set executor.engine=claude executor.model=claude-sonnet-5-5 executor.effort=medium``)."
+    $lw = -1.0; for ($k = $U.Count - 1; $k -ge 0; $k--) { if ($U[$k].h[1]) { $lw = $U[$k].v[1]; break } }
+    if ($lw -ge 0 -and $lw -lt 0.2) {
+        $A += "Gemini weekly quota: $(Format-Pct $lw)% left. To save it, route the executor to Claude until it refills (``set executor.engine=claude executor.model=claude-sonnet-5-5 executor.effort=medium``)."
     }
     $out += ""
     if ($A.Count -eq 0) { $out += "advice: none (most rules need 3 verified phases)."; return ,$out }

@@ -878,12 +878,15 @@ phase  profile          plans gaps verification 1st-pass runs     usd esc      5
 - `runs` / `usd`: Claude calls and their cost at list price (covered by the subscription when you
   use one);
 - `esc`: escalations;
-- `5h` / `week`: Gemini quota used, in % of the bucket.
+- `g5h` / `gweek`: Gemini quota used, in % of the bucket;
+- `c5h` / `cweek`: Claude subscription quota used, in % of the 5-hour and weekly limits.
 
-gsd-hyb takes a quota snapshot (`agy usage`) whenever it runs for a phase: `claude-run`,
-`lint-artifacts` at the end of a wave, `precheck`, and the handoff at phase close. A phase's quota
-is the difference between the snapshot before it and its last one. Other Gemini use in the
-meantime is counted too; `~` marks a bucket that refilled during the phase.
+gsd-hyb takes a quota snapshot whenever it runs for a phase: `claude-run`, `lint-artifacts` at the
+end of a wave, `precheck`, and the handoff at phase close. Gemini comes from `agy usage`; Claude
+from `claude -p "/usage"`, a built-in command that calls no model and spends no tokens (only with
+`claude.billing=subscription`, about 2 seconds). A phase's quota is the difference between the
+snapshot before it and its last one. Other use of the same account in the meantime is counted too
+(for Claude, any Claude Code session); `~` marks a bucket that refilled during the phase.
 
 Then come advice lines, only suggestions:
 
@@ -985,7 +988,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `deps-check --phase N` \| `--package <eco>:<name>@<version>[,...]` | Check the packages of the phase's Dependencies table (or the ones named) on their public registries and OSV.dev; write `DEPS-CHECK.md` (`--phase`); exit 1 on errors. The last line says whether the researcher may fix them once |
 | `report [--phase N]` | Cost, quota and verification per phase, then advice |
 | `handoff` | Write `.gsd/HANDOFF.md` for the last verified phase |
-| `mark --phase N [--event name]` | Record a Gemini quota snapshot by hand |
+| `mark --phase N [--event name]` | Record a Gemini and Claude quota snapshot by hand |
 | `cleanup [--dry-run]` | Sync, remove worktrees that hold nothing new, commit leftover phase artifacts, write the handoff |
 | `claude-run --role <role> [--phase N] [--plan P] [--mode research\|map\|standard\|gaps\|fix\|escalation] [--debug-state F]` | Run a Claude role (called by the workflows); `acceptance`, `reviewer` and `refactorer` too when enabled (`refactorer --mode escalation`: its one attempt on Claude) |
 
@@ -1047,7 +1050,9 @@ Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries`
 - `spec-review` (a Claude pass over SPEC.md before the roadmap) is not implemented; it waits for a
   measurement that shows fewer gap closures.
 - Gemini quota per phase is measured from `agy usage` snapshots: it includes any other Gemini use
-  in the same period, and `agy` readings can lag by a few minutes.
+  in the same period, and `agy` readings can lag by a few minutes. Claude quota per phase comes
+  from `claude -p "/usage"` in whole percent, so a small phase can show 0 or 1, and it includes
+  every Claude session of the account in the same period.
 
 ---
 
@@ -1091,7 +1096,8 @@ output and every project file. `detect`, `install`, `sync`, `cleanup` and `claud
 covered: they need the network, Antigravity worktrees or model calls. `claude-run` is covered
 up to the model call: with `GSD_HYB_DRY_RUN=1` it validates its arguments and the profiles, prints
 the prompt it would send and exits. The test also fixes the clock (`GSD_HYB_NOW`), the Gemini quota
-reading (`GSD_HYB_USAGE_FILE=<saved agy usage JSON>`, or `none` to skip snapshots), the OS
+reading (`GSD_HYB_USAGE_FILE=<saved agy usage JSON>`, or `none` to skip snapshots), the Claude
+quota reading (`GSD_HYB_CLAUDE_USAGE_FILE=<saved /usage text>`, or `none`), the OS
 language written into the rule (`GSD_HYB_LOCALE`) and git commit dates, so logs and `PRECHECK.md` match byte for byte.
 
 ---

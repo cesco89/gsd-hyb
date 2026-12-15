@@ -37,7 +37,7 @@ winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else pr
 PS1_PATH="$(winpath "$RT/gsd-hyb.ps1")"
 
 WORK="$(mktemp -d)"
-export GSD_HYB_NOW="2026-12-13T12:00:00" GSD_HYB_USAGE_FILE=none GSD_HYB_LOCALE=it-IT
+export GSD_HYB_NOW="2026-12-13T12:00:00" GSD_HYB_USAGE_FILE=none GSD_HYB_CLAUDE_USAGE_FILE=none GSD_HYB_LOCALE=it-IT
 export GIT_AUTHOR_DATE="2026-12-13T12:00:00" GIT_COMMITTER_DATE="2026-12-13T12:00:00"
 cleanup_work() { if [ "$KEEP" = 1 ]; then echo "kept: $WORK"; else rm -rf "$WORK"; fi; }
 # deps-check and plan-check never reach the network: every registry answer comes from this file
@@ -339,6 +339,14 @@ export GSD_HYB_USAGE_FILE="$(winpath "$USAGE_JSON")"
 step "precheck" precheck --phase 1 --timeout 3
 step "mark" mark --phase 1 --event start
 step "mark bad event" mark --phase 1 --event Bad
+# Claude's quota as `claude -p "/usage"` prints it (no model call)
+CLAUDE_USAGE_TXT="$WORK/claude-usage.txt"
+printf 'You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 42%% used \302\267 2h 41m of 5h \302\267 resets Dec 16, 12am (Europe/Rome)\nCurrent week (all models): 22%% used \302\267 day 2 of 7\n' > "$CLAUDE_USAGE_TXT"
+export GSD_HYB_CLAUDE_USAGE_FILE="$(winpath "$CLAUDE_USAGE_TXT")"
+step "mark (Gemini and Claude)" mark --phase 1 --event both
+export GSD_HYB_USAGE_FILE=none
+step "mark (Claude only)" mark --phase 1 --event claude
+export GSD_HYB_USAGE_FILE="$(winpath "$USAGE_JSON")" GSD_HYB_CLAUDE_USAGE_FILE=none
 for d in "$P_PS" "$P_SH"; do
   for n in 2 3 4; do mkdir -p "$d/.gsd/phases/$n"; printf -- '---\nphase: %s\nplan: 1\nprofile: code\n---\n' "$n" > "$d/.gsd/phases/$n/1-PLAN.md"; done
   printf -- '---\nphase: 1\nplan: 3\ngap_closure: true\nprofile: code\n---\n' > "$d/.gsd/phases/1/3-PLAN.md"
@@ -351,6 +359,8 @@ for d in "$P_PS" "$P_SH"; do
   printf '2026-12-11T12:00:00\tescalation\tclaude-opus-5-5\tmedium\tapi\t70s\t\terror\t4\n' >> "$d/.gsd-hyb/claude-runs.log"
   printf '2026-12-11T13:00:00\tdebugger\tclaude-opus-5-5\tmedium\tsubscription\t10s\t1.5\tok\t\n' >> "$d/.gsd-hyb/claude-runs.log"
   printf '2026-12-12T09:00:00\t2\tclaude-planner\t0.900000\t0.300000\n2026-12-12T10:00:00\t2\twave\t0.700000\t0.250000\n2026-12-12T11:00:00\t3\twave\t0.950000\t0.240000\n2026-12-12T12:00:00\t3\tclose\t0.900000\t0.150000\n' >> "$d/.gsd-hyb/usage.log"
+  # newer lines: Claude's quota too, one snapshot without Gemini
+  printf '2026-12-12T13:00:00\t4\tclaude-planner\t0.880000\t0.140000\t0.700000\t0.900000\n2026-12-12T14:00:00\t4\twave\t-\t-\t0.550000\t0.870000\n2026-12-12T15:00:00\t4\tclose\t0.800000\t0.120000\t0.500000\t0.860000\n' >> "$d/.gsd-hyb/usage.log"
 done
 step "report with advice" report
 step "report one phase" report --phase 3

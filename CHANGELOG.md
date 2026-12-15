@@ -6,6 +6,11 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
 ## [Unreleased]
 
 ### Added
+- **Claude quota in the metrics**: each quota snapshot also reads the Claude subscription's
+  5-hour and weekly usage with `claude -p "/usage"` (a built-in command: no model call, no
+  tokens; only with `claude.billing=subscription`). `.gsd-hyb/usage.log` gains two columns
+  (older lines stay valid), `report` shows `g5h gweek c5h cweek` per phase and `mark` prints
+  both. `GSD_HYB_CLAUDE_USAGE_FILE` (a saved `/usage` text, or `none`) replaces the call in tests.
 - **Code tools** for plans with the `code` or `data` profile: the project's own linter, type
   checker, test suite and formatter, run by the scripts (no tokens). gsd-hyb never installs or
   chooses them. Config keys `code.lint`, `code.typecheck`, `code.test`, `code.format`: `auto`
