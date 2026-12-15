@@ -1662,7 +1662,7 @@ roadmap_profiles() {
 # per problem; returns 1 when there are errors
 plan_check_run() {
   local phase="$1" dir="$ROOT/.gsd/phases/$1" f tmp rec kind ty name cmd files have hd w p d allowed rp
-  local np=0 nt=0 errs="" warns="" ne=0 nw=0 tasks first seen wave_files="" status attempt retries
+  local np=0 nt=0 errs="" warns="" ne=0 nw=0 tasks first seen wave_files="" status attempt retries bl
   tmp="$(mktemp)"; d="$(prof_default)"; allowed="$(prof_allowed)"; rp="$(roadmap_profiles "$phase")"
   add_e() { errs="${errs}- $1
 "; ne=$((ne + 1)); }
@@ -1744,6 +1744,19 @@ $(indextools reuse-check "$ROOT" "$phase")
 EOF4
     else add_w "reuse: not checked (needs Python 3)"; fi
   fi
+  # BASELINE.md first (once, code untouched): its <kind>_gsd says whether the project's own linter
+  # reaches GSD's files; then a plan must exclude them
+  bl="$(code_baseline "$phase")"
+  if [ -f "$dir/BASELINE.md" ] && grep -Eq '^(lint|typecheck)_gsd: ' "$dir/BASELINE.md"; then
+    [ -n "$CODE_PY" ] || CODE_PY="$(check_python)"
+    if [ -n "$CODE_PY" ]; then
+      while IFS= read -r rec; do
+        case "$rec" in E"	"*) add_e "${rec#E	}" ;; esac
+      done <<EOF5
+$(codetools gsd-scope "$ROOT" "$phase")
+EOF5
+    fi
+  fi
   status=passed; [ $ne -gt 0 ] && status=issues_found
   # attempt = failed checks in a row; plan_check.retries says how many planner fixes are allowed
   attempt=1
@@ -1759,7 +1772,7 @@ EOF4
     if [ -n "$warns" ]; then printf '%s' "$warns"; else printf 'None.\n'; fi
   } > "$dir/PLAN-CHECK.md"
   echo "plan-check: $np plan(s), $nt task(s), $ne error(s), $nw warning(s) -> .gsd/phases/$phase/PLAN-CHECK.md"
-  code_baseline "$phase"
+  [ -n "$bl" ] && printf '%s\n' "$bl"
   [ -n "$errs" ] && printf '%s' "$errs" | sed 's/^- /  - ERROR /'
   [ -n "$warns" ] && printf '%s' "$warns" | sed 's/^- /  - warning: /'
   if [ $ne -gt 0 ]; then
@@ -1854,7 +1867,7 @@ $1"; }
 # code_baseline <phase>: write .gsd/phases/<N>/BASELINE.md once, while the phase's code is untouched
 # (plan-check runs before /execute); prints one line
 code_baseline() {
-  local phase="$1" f="$ROOT/.gsd/phases/$1/BASELINE.md" base kind res state cmd rc out keys n fm="" secs="" sum=""
+  local phase="$1" f="$ROOT/.gsd/phases/$1/BASELINE.md" base kind res state cmd rc out keys n ng fm="" secs="" sum=""
   code_phase_on "$phase" || deps_phase_on "$phase" || reuse_phase_on "$phase" || return 0
   [ -f "$f" ] && return 0
   base="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)"; [ -n "$base" ] || return 0
@@ -1870,6 +1883,9 @@ code_baseline() {
     codetools problems "$ROOT" "$out" > "$keys"; n="$(grep -c . "$keys")"
     fm="$fm$kind: $cmd
 ${kind}_exit: $rc
+"
+    ng="$(codetools gsd-count "$ROOT" "$out")"
+    [ "${ng:-0}" -gt 0 ] && fm="$fm${kind}_gsd: $ng
 "
     secs="$secs## $kind ($n problem(s), exit $rc)
 

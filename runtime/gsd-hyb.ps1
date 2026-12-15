@@ -2214,6 +2214,18 @@ function Invoke-PlanCheckRun($conf, [string]$phase) {
             }
         } else { $warns += "reuse: not checked (needs Python 3)" }
     }
+    # BASELINE.md first (once, code untouched): its <kind>_gsd says whether the project's own linter
+    # reaches GSD's files; then a plan must exclude them
+    $bl = @(Write-CodeBaseline $conf $phase)
+    $bf = Join-Path $dir "BASELINE.md"
+    if ((Test-Path -LiteralPath $bf) -and ((Get-Content -LiteralPath $bf -Raw -Encoding UTF8) -match '(?m)^(lint|typecheck)_gsd: ')) {
+        if ($null -eq $script:CodePy -or $script:CodePy -eq "") { $script:CodePy = Get-CheckPython }
+        if ($script:CodePy -ne "") {
+            foreach ($l in @(Invoke-CodeTool @("gsd-scope", $Root, $phase))) {
+                if ($l.StartsWith("E`t")) { $errs += $l.Substring(2) }
+            }
+        }
+    }
     $status = if ($errs.Count -gt 0) { "issues_found" } else { "passed" }
     # attempt = failed checks in a row; plan_check.retries says how many planner fixes are allowed
     $md = Join-Path $dir "PLAN-CHECK.md"
@@ -2230,7 +2242,7 @@ function Invoke-PlanCheckRun($conf, [string]$phase) {
     if ($warns.Count -gt 0) { foreach ($x in $warns) { $s += "- $x$nl" } } else { $s += "None.$nl" }
     Write-Text $md $s
     $lines = @("plan-check: $np plan(s), $nt task(s), $($errs.Count) error(s), $($warns.Count) warning(s) -> .gsd/phases/$phase/PLAN-CHECK.md")
-    $lines += @(Write-CodeBaseline $conf $phase)
+    $lines += $bl
     foreach ($x in $errs) { $lines += "  - ERROR $x" }
     foreach ($x in $warns) { $lines += "  - warning: $x" }
     $retry = $false
@@ -2415,8 +2427,10 @@ function Write-CodeBaseline($conf, [string]$phase) {
         $res = Invoke-CodeCmd $r.cmd 300
         $outf = New-TempFile $res.out
         $keys = @(Invoke-CodeTool @("problems", $Root, $outf))
+        $ng = @(Invoke-CodeTool @("gsd-count", $Root, $outf))
         Remove-Item -Force -LiteralPath $outf -ErrorAction SilentlyContinue
         $fm += "${kind}: $($r.cmd)$nl${kind}_exit: $($res.code)$nl"
+        if ($ng.Count -gt 0 -and $ng[0] -match '^[0-9]+$' -and [int]$ng[0] -gt 0) { $fm += "${kind}_gsd: $($ng[0])$nl" }
         $secs += "## $kind ($($keys.Count) problem(s), exit $($res.code))$nl$nl~~~~$nl" + ($keys -join $nl) + "$nl~~~~$nl$nl"
         $sum += "$kind $($keys.Count) problem(s)"
     }

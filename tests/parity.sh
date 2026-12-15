@@ -615,6 +615,17 @@ done
 step "lint --phase 1 (problems only in gsd-hyb files)" lint --phase 1
 step "lint src/b.py (problems only in gsd-hyb files)" lint src/b.py
 step "precheck (problems only in gsd-hyb files)" precheck --phase 1 --timeout 20
+# a new phase whose baseline finds problems only in gsd-hyb files: plan-check wants a plan that
+# excludes GSD's folders in the linter's config, and passes once one names all four
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd/phases/2"
+  printf -- '---\nphase: 2\nplan: 1\nwave: 1\nprofile: code\n---\n<task type="auto"><name>More</name><files>src/b.py</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/2/1-PLAN.md"
+done
+step "plan-check (linter reaches gsd-hyb files: error)" plan-check --phase 2
+for d in "$P_PS" "$P_SH"; do
+  printf '<task type="auto"><name>Lint scope</name><files>pyproject.toml</files><action>extend-exclude = [".agent", ".agents", ".gemini", ".gsd"]</action><verify>true</verify><done>ok</done></task>\n' >> "$d/.gsd/phases/2/1-PLAN.md"
+done
+step "plan-check (a plan excludes the four folders)" plan-check --phase 2
 # detection in other ecosystems (config files only; nothing runs)
 step "set the code tools back to auto" set code.lint=auto code.typecheck=auto code.test=auto code.format=auto
 for d in "$P_PS" "$P_SH"; do rm -f "$d/pyproject.toml"; done

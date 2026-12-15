@@ -14,6 +14,13 @@ Standard library only.
   codetools.py problems <root> <output file>
       The key of every problem in a linter's output that names a project file: "<file><TAB><message
       without positions and numbers>", so a problem keeps its key when the code around it moves.
+  codetools.py gsd-count <root> <output file>
+      How many problems of a linter's output name only files of GSD or gsd-hyb (.agent/,
+      .agents/, .gemini/, .gsd/): plan-check records it in BASELINE.md as <kind>_gsd.
+  codetools.py gsd-scope <root> <phase>
+      plan-check: when BASELINE.md has <kind>_gsd (the project's own linter or type checker reaches
+      GSD's files, so a project-wide run fails on them), one "E<TAB><message>" line per kind until a
+      plan of the phase names all four folders (the task that excludes them in the tool's config).
   codetools.py compare <root> <output file> <files file|-> <baseline file|-> <section>
       The problems of the output in the listed files (- = every file) that are not in the section
       of the baseline (counted per key). First line "#compare <total> <in files> <new> <old> <gsd>"
@@ -407,6 +414,52 @@ def problems(root, path, gsd=None):
     return out
 
 
+def gsd_count(root, path):
+    gsd = []
+    problems(root, path, gsd)
+    return len(gsd)
+
+
+GSD_NAMES = (r"\.agent(?![\w-])", r"\.agents(?![\w-])", r"\.gemini(?![\w-])", r"\.gsd(?![\w-])")
+
+
+def front(text):
+    """The key: value pairs of a file's --- frontmatter."""
+    out = {}
+    lines = (text or "").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return out
+    for l in lines[1:]:
+        if l.strip() == "---":
+            break
+        k, sep, v = l.partition(":")
+        if sep:
+            out[k.strip()] = v.strip()
+    return out
+
+
+def gsd_scope(root, phase):
+    d = os.path.join(root, ".gsd", "phases", phase)
+    fm = front(read(d, "BASELINE.md"))
+    kinds = [k for k in ("lint", "typecheck") if fm.get(k + "_gsd", "0") not in ("", "0")]
+    if not kinds:
+        return
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        names = []
+    for f in names:
+        if f.endswith("-PLAN.md"):
+            t = read(d, f) or ""
+            if all(re.search(rx, t) for rx in GSD_NAMES):
+                return
+    for k in kinds:
+        print("E\t%s: `%s` reports %s problem(s) only in GSD and gsd-hyb files, so a project-wide %s run "
+              "fails on them: a wave-1 task must exclude .agent/, .agents/, .gemini/ and .gsd/ in the %s's "
+              "own config (or set code.%s to a command that skips them)"
+              % (k, fm.get(k, ""), fm[k + "_gsd"], k, "linter" if k == "lint" else "type checker", k))
+
+
 def baseline_keys(path, section):
     """Problem keys of a "## <section>" block of BASELINE.md (inside its ~~~~ fence)."""
     if path == "-" or not os.path.isfile(path):
@@ -587,6 +640,10 @@ def main(a):
     elif len(a) == 3 and a[0] == "problems":
         for r, key, line in problems(a[1], a[2]):
             print(key)
+    elif len(a) == 3 and a[0] == "gsd-count":
+        print(gsd_count(a[1], a[2]))
+    elif len(a) == 3 and a[0] == "gsd-scope":
+        gsd_scope(a[1], a[2])
     elif len(a) == 6 and a[0] == "compare":
         compare(a[1], a[2], a[3], a[4], a[5])
     elif len(a) == 4 and a[0] == "suppressions":
@@ -598,7 +655,7 @@ def main(a):
     elif len(a) == 2 and a[0] == "envunlink":
         envunlink(a[1])
     else:
-        print("usage: codetools.py detect|problems|compare|suppressions|format-files|envlink|envunlink ... (see the file's docstring)")
+        print("usage: codetools.py detect|problems|gsd-count|gsd-scope|compare|suppressions|format-files|envlink|envunlink ... (see the file's docstring)")
         return 2
     return 0
 

@@ -28,7 +28,10 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   - Problems that name only GSD's or gsd-hyb's own files (`.agent/`, `.agents/`, `.gemini/`,
     `.gsd/`, e.g. a project-wide `ruff check .` reaching gsd-hyb's Python tools) never fail
     `lint` or `precheck`: `lint` says ok, `precheck` writes INFO, both with a hint to exclude
-    those folders from the linter.
+    those folders from the linter. When the baseline finds such problems (`<kind>_gsd: N` in
+    BASELINE.md), `plan-check` reports an error until a plan of the phase names all four folders
+    (the task that excludes them in the tool's own config), so a project-wide lint run by a plan,
+    an acceptance check or the reviewer does not fail on them.
   - In an Antigravity subagent worktree, `precheck` and `lint` link the project's `.venv`, `venv`
     and `node_modules` into it first (Antigravity does not copy ignored folders): a junction on
     Windows, a symlink elsewhere. `cleanup` removes the links before the worktree.
