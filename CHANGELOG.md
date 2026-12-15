@@ -75,6 +75,7 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   vulnerability. Warnings: last release older than 18 months, an old major version, a range
   instead of an exact version, a branch, a registry offline. It runs after research (`claude-run
   --role researcher` runs it and, on errors, the researcher once more with the new `--mode fix`;
+  `claude-run --role planner` runs it when the planner wrote or changed `RESEARCH.md` itself;
   on Gemini a workflow block tells the chat to) and inside `plan-check`, so errors block
   `/execute`. New keys `deps.registry=on|off` (on in the presets) and `deps.registry.skip`
   (names or patterns never sent). Only ecosystem, name and version are sent; an ecosystem the

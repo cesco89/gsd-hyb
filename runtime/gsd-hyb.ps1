@@ -1369,6 +1369,8 @@ function Invoke-ClaudeRun {
     }
     # the planner reads what the code already has (code.reuse=on)
     if ($role -eq "planner" -and (Test-ReusePhase $conf $phase)) { foreach ($l in @(Invoke-IndexRun $phase)) { Write-Host "gsd-hyb > $l" } }
+    # the planner may write RESEARCH.md itself when it skips research: remember the version before
+    $rsum = ""; if ($role -eq "planner" -and $phase -ne "") { $rsum = Get-ResearchSum $phase }
     if ($role -eq "verifier" -and $phase -ne "") {
         Add-UsageSnapshot $phase "precheck" | Out-Null
         foreach ($l in (Invoke-PrecheckRun $conf $phase 300)) { Write-Host "gsd-hyb > $l" }
@@ -1519,6 +1521,12 @@ function Invoke-ClaudeRun {
                 & $ps -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath claude-run --role researcher --phase $phase --mode fix
                 exit $LASTEXITCODE
             }
+        }
+        # a RESEARCH.md the planner wrote or changed: its Dependencies table on the registries too
+        # (errors: plan-check below blocks /execute and gives the planner its one fix)
+        if ($role -eq "planner" -and (Get-ResearchSum $phase) -cne $rsum -and (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$phase/RESEARCH.md") -PathType Leaf) -and (Test-DepsRegistryOn $conf)) {
+            $dc = Invoke-DepsCheckRun $conf $phase
+            foreach ($l in $dc.lines) { if (-not $l.StartsWith("next: fix the research once")) { Write-Host "gsd-hyb > $l" } }
         }
         if ($role -eq "planner" -and (Get-C $conf "plan_check") -ceq "on") {
             $pc = Invoke-PlanCheckRun $conf $phase
@@ -2905,6 +2913,13 @@ function Write-RefContract($conf, [string]$phase, $g) {
 # one line when the last verified phase passed, has findings and no REFACTOR.md. refactor=manual:
 # ask the user (cleanup only); refactor=auto: run it now (sync and cleanup), so the chat cannot skip
 # it by missing the workflow's block. With -AutoOnly, only refactor=auto prints.
+# git's hash of the phase's RESEARCH.md, or "none"
+function Get-ResearchSum([string]$phase) {
+    $f = Join-Path $Root ".gsd/phases/$phase/RESEARCH.md"
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return "none" }
+    $h = @(Get-GitLines $Root @("hash-object", $f))
+    if ($h.Count -gt 0) { return $h[0] } else { return "" }
+}
 function Get-RefOffer($conf, [switch]$AutoOnly) {
     $r = Get-C $conf "refactor"
     if ($r -cne "auto" -and ($AutoOnly -or $r -cne "manual")) { return "" }

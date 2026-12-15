@@ -1035,6 +1035,8 @@ continuation: $cprel   (the user answered this plan's checkpoint: see GSD-HYB ch
   fi
   # the planner reads what the code already has (code.reuse=on)
   if [ "$role" = planner ] && reuse_phase_on "$phase"; then index_run "$phase" | sed 's/^/gsd-hyb > /'; fi
+  # the planner may write RESEARCH.md itself when it skips research: remember the version before
+  local rsum=""; [ "$role" = planner ] && [ -n "$phase" ] && rsum="$(research_sum "$phase")"
   if [ "$role" = verifier ] && [ -n "$phase" ]; then
     usage_snapshot "$phase" precheck > /dev/null
     precheck_run "$phase" 300 | sed 's/^/gsd-hyb > /'
@@ -1158,6 +1160,12 @@ EOF
             exec "${BASH:-bash}" "$RUNTIME_DIR/gsd-hyb.sh" claude-run --role researcher --phase "$phase" --mode fix
           fi ;;
       esac
+    fi
+    # a RESEARCH.md the planner wrote or changed: its Dependencies table on the registries too
+    # (errors: plan-check below blocks /execute and gives the planner its one fix)
+    if [ "$role" = planner ] && [ "$(research_sum "$phase")" != "$rsum" ] && [ -f "$ROOT/.gsd/phases/$phase/RESEARCH.md" ] \
+       && deps_registry_on; then
+      deps_check_run "$phase" | sed '/^next: fix the research once/d; s/^/gsd-hyb > /'
     fi
     if [ "$role" = planner ] && [ "$(get_c plan_check)" = on ]; then
       c="$(plan_check_run "$phase")"
@@ -2202,6 +2210,11 @@ deps_auto() { local a; a="$(get_c deps.auto)"; printf '%s' "${a:-off}"; }
 deps_registry_flag() { if [ "$(get_c deps.registry)" = off ]; then printf off; else printf on; fi; }
 deps_registry_on() { deps_on && [ "$(deps_registry_flag)" = on ]; }
 deps_skip() { local s; s="$(get_c deps.registry.skip)"; printf '%s' "${s:--}"; }
+# research_sum <phase>: git's hash of the phase's RESEARCH.md, or "none"
+research_sum() {
+  local f="$ROOT/.gsd/phases/$1/RESEARCH.md"
+  if [ -f "$f" ]; then git -C "$ROOT" hash-object "$f" 2>/dev/null | tr -d '\r'; else echo none; fi
+}
 # deps_check_run <phase>: writes .gsd/phases/<N>/DEPS-CHECK.md and prints the report; returns 1 on errors
 deps_check_run() {
   local res
