@@ -265,7 +265,7 @@ text partly in English, an untracked `__pycache__/`.
 
 **Exit:** `t5` complete with every integration check passing. **Met** (2026-12-17): 3 contracts
 PASS (a command, `assetrefs`, `tokens`) and 1 manual contract checked by the verifier, with no FAIL
-or SKIP. Defect found: the artist's checkpoint writes no `CHECKPOINT.md` (NEXT 2.5).
+or SKIP. Defect found: the artist's checkpoint wrote no `CHECKPOINT.md` (fixed 2026-12-17, NEXT 2.5).
 
 ## Phase 7b — Code hygiene: dependencies, reuse, clean code, refactor
 

@@ -108,6 +108,6 @@ Not yet seen in the IDE:
 
 - **Phase 7 exit met:** `t5` is complete, with every integration check passing and the contracts
   written by the planner.
-- Defect 1 is fixed before the release (NEXT 2.5).
+- Defect 1 is fixed (2026-12-17, NEXT 2.5); not yet seen in the IDE.
 - Findings 2 and 3 are candidates for the smaller items.
 - The model per profile stays out of v1.2.0.

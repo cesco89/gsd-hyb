@@ -44,9 +44,23 @@ For each asset of the plan's tasks:
 4. Set the asset's row in `ASSETS.md` to `status: draft` (or keep `approved` only when the plan
    says the user already approved it). Commit per task: `design(phase-N): <task>`.
 
-A task of type `checkpoint:human-verify` (e.g. approving reference sheets) stops the plan: return
-`status: checkpoint` with the asset paths the user must look at. Never approve references
-yourself.
+A task of type `checkpoint:human-verify` (e.g. approving reference sheets) stops the plan. Never
+approve references yourself. When you stop before the plan is done (a `checkpoint:*` task, or
+`blocked`):
+1. Write `.gsd/phases/{N}/{n}-CHECKPOINT.md` (`{n}` as in `{n}-PLAN.md`): a frontmatter with
+   `phase`, `plan: {n}`, `status: open`, `type` (human-verify, decision, human-action or blocked)
+   and `commit` (the output of `git rev-parse --short HEAD`), then a "CHECKPOINT REACHED" block:
+   completed tasks with their commits, the current task, the asset paths the user must look at,
+   and the options (approve, or what to change). Do not commit this file.
+2. Return `status: checkpoint` (or `blocked`) and `checkpoint: <that path>`.
+
+When your invocation has `continuation: <path>`, or `.gsd/phases/{N}/{n}-CHECKPOINT.md` exists for
+your plan without `status: resolved` (look before any other work), read it first. If its
+`status:` is not `answered`, do no work: return `status: checkpoint` with the same path.
+Otherwise check its commits with `git log --oneline`, do not redo those tasks, and continue from
+the task that stopped, applying the user's answer under `## Answer` (for example, set approved
+references to `approved` in `ASSETS.md`). If you stop again, rewrite the file as in step 1 and
+keep the earlier answers at its end, under `## Earlier answers`.
 
 Write `.gsd/phases/{N}/{n}-SUMMARY.md` like the executor (frontmatter with `profile: design`),
 listing every asset, the prompt used, the references passed, and the number of regenerations.
@@ -60,5 +74,6 @@ status: complete | checkpoint | blocked
 plan: <plan path>
 assets: <comma-separated asset paths written>
 regenerations: <total number>
+checkpoint: <path of the CHECKPOINT.md file, or "none">
 next: <one line, or "none">
 ```

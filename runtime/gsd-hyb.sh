@@ -2235,7 +2235,9 @@ EOF
 cp_answer_line() { LC_ALL=C awk '{ sub(/\r$/, "") } f && /^## / { exit } f && NF { print; exit } $0 == "## Answer" { f = 1 }' "$1"; }
 # cp_next <phase> <id>: how to resume a plan whose checkpoint is answered
 cp_next() {
-  if [ "$(get_c executor.engine)" = claude ]; then
+  if [ "$(front_value "$ROOT/.gsd/phases/$1/$2-PLAN.md" agent)" = artist ]; then
+    printf 'resume plan %s alone, in the project (workspace mode inherit): invoke gsd-hyb-artist with its usual invocation plus the line `continuation: .gsd/phases/%s/%s-CHECKPOINT.md`' "$2" "$1" "$2"
+  elif [ "$(get_c executor.engine)" = claude ]; then
     printf 'resume plan %s alone: run claude-run --role executor --phase %s --plan .gsd/phases/%s/%s-PLAN.md (the same command as before; it continues from the checkpoint)' "$2" "$1" "$1" "$2"
   else
     printf 'resume plan %s alone, in the project (workspace mode inherit): invoke gsd-executor with its usual invocation plus the line `continuation: .gsd/phases/%s/%s-CHECKPOINT.md`' "$2" "$1" "$2"

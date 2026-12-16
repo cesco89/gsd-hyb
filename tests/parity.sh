@@ -765,6 +765,13 @@ for d in "$P_PS" "$P_SH"; do printf 'Blocked: STRIPE_KEY is not set.\n' > "$d/.g
 step "set executor on gemini" set executor.engine=gemini executor.model=flash
 step "checkpoint: open, no frontmatter" checkpoint --phase 1
 step "checkpoint answer (gemini resume line)" checkpoint --phase 1 --plan 1 --answer "done: the key is set"
+# an artist plan stopped at a human-verify checkpoint: it resumes with gsd-hyb-artist, not gsd-executor
+for d in "$P_PS" "$P_SH"; do
+  printf -- '---\nphase: 1\nplan: 3\nwave: 2\nprofile: design\nagent: artist\n---\n<task type="checkpoint:human-verify"><name>Approve the references</name><files>ASSETS.md</files><verify>true</verify><done>ok</done></task>\n' > "$d/.gsd/phases/1/3-PLAN.md"
+  printf -- '---\nphase: 1\nplan: 3\nstatus: open\ntype: human-verify\ncommit: %s\n---\n\n## CHECKPOINT REACHED\n\nLook at assets/refs/style.png, then approve it or say what to change.\n' "$(git -C "$d" rev-parse --short HEAD)" > "$d/.gsd/phases/1/3-CHECKPOINT.md"
+done
+step "checkpoint answer (artist resume line)" checkpoint --phase 1 --plan 3 --answer "approved"
+step "checkpoint: artist plan answered" checkpoint --phase 1
 
 # ---------------------------------------------------------------- scenario 10: registries
 echo; echo "scenario 10: deps-check (registries, OSV, GitHub, private packages)"

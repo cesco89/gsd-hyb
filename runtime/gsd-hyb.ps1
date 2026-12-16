@@ -2718,6 +2718,9 @@ function Get-CpAnswerLine([string]$path) {
 }
 # how to resume a plan whose checkpoint is answered
 function Get-CpNext($conf, [string]$phase, [string]$id) {
+    if ((Get-FrontValue (Join-Path $Root ".gsd/phases/$phase/$id-PLAN.md") "agent") -ceq "artist") {
+        return "resume plan $id alone, in the project (workspace mode inherit): invoke gsd-hyb-artist with its usual invocation plus the line ``continuation: .gsd/phases/$phase/$id-CHECKPOINT.md``"
+    }
     if ((Get-C $conf "executor.engine") -ceq "claude") {
         return "resume plan $id alone: run claude-run --role executor --phase $phase --plan .gsd/phases/$phase/$id-PLAN.md (the same command as before; it continues from the checkpoint)"
     }

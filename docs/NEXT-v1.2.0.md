@@ -182,11 +182,15 @@ quota: scale it down as bench 2a was (one run per variant, the variants that ans
 - `[?]` `spec-review` (one Opus call that reviews SPEC.md before the roadmap): only if a bench
   shows fewer gap closures.
 - Palette reduction in `asset`: only if a real project needs it.
-- **Defect from `t5` (fix before the release):**
-  - the artist returns `status: checkpoint` but writes no `<n>-CHECKPOINT.md`, because
+- ~~Defect from `t5`~~ **fixed** (2026-12-17):
+  - the artist returned `status: checkpoint` but wrote no `<n>-CHECKPOINT.md`, because
     `blocks/checkpoint-agent.md` is patched only into `gsd-executor`;
-  - so `gsd-hyb checkpoint --plan N` fails, the answer is not recorded, and a resume in a new
-    chat has no continuation file.
+  - so `gsd-hyb checkpoint --plan N` failed, the answer was not recorded, and a resume in a new
+    chat had no continuation file.
+  - Now `blocks/artist-agent.md` carries the same protocol (file, `checkpoint:` in the Return
+    Contract, `continuation:`), and the resume line of `checkpoint` names `gsd-hyb-artist` for
+    a plan with `agent: artist`. Parity scenario 9 gained 2 steps.
+  - Not yet seen in the IDE.
 - Candidates from `t5`, if cheap:
   - scene images stay `draft` in `ASSETS.md`, because no step promotes them;
   - the Hydrogen Low chat closed only wave 1 (no `lint-artifacts` after waves 2–4).
