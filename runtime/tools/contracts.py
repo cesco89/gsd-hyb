@@ -7,7 +7,7 @@ CONTRACTS.md at the project root lists them in a Markdown table:
   | Contract | Files | Owner | Readers | Check |
   |---|---|---|---|---|
   | Scenes | story/scenes/*.md | writing | code | `python -m advengine check story/scenes` |
-  | Scene images | story/scenes/*.md, ASSETS.md | design | writing | assetrefs |
+  | Scene images | story/scenes/*.md, ASSETS.md | writing, design | code | assetrefs |
   | Colours | DESIGN_TOKENS.json, web/*.css | design | code | tokens |
 
 Files: comma-separated paths, folders (ending in /) or globs. Check: a command (run by the script,
@@ -21,6 +21,12 @@ judges it). A "|" inside a cell is written "\\|".
       "#contracts off" (no section) or "#contracts <pass> <fail> <manual> <skipped>" for the rows
       this tool judged. Then the section; "@run<TAB><title><TAB><command>" asks the script to run a
       command row in place, "@fail<TAB><text>" adds a line to the failure list.
+  contracts.py plan <project root> <plans file> <roadmap profiles>
+      The contract rules of plan-check, for a phase with 2 or more profiles or one whose plans
+      touch a contract. <plans file>: "<plan><TAB><profile><TAB><file>" lines (an empty file
+      names the plan only). <roadmap profiles>: the phase's Profile line, comma-separated, or "-".
+      Prints "E<TAB><error>", "W<TAB><warning>" and "C<TAB><contract><TAB><command>" for each
+      command check (the script checks it is valid bash).
 """
 import fnmatch
 import json
@@ -238,7 +244,7 @@ def check_tokens(root, files):
 def section(root, entries_file, nprofs):
     try:
         with open(entries_file, encoding="utf-8-sig") as f:
-            entries = [e for e in (norm(x) for x in f.read().splitlines()) if e and not e.startswith("/") and not re.match(r"^[A-Za-z]:", e)]
+            entries = [e for e in (norm(x) for x in f.read().replace(",", "\n").splitlines()) if e and not e.startswith("/") and not re.match(r"^[A-Za-z]:", e)]
     except OSError:
         entries = []
     nprofs = int(nprofs) if str(nprofs).isdigit() else 0
@@ -312,6 +318,70 @@ def section(root, entries_file, nprofs):
     emit(st, out)
 
 
+def plan(root, plans_file, rprofs):
+    plans, order = {}, []
+    try:
+        with open(plans_file, encoding="utf-8-sig") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        parts = (line.split("\t") + ["", ""])[:3]
+        f, prof = parts[0], parts[1].strip()
+        if not f:
+            continue
+        if f not in plans:
+            plans[f] = (prof, [])
+            order.append(f)
+        for e in (norm(x) for x in parts[2].split(",")):
+            if e and not e.startswith("/") and not re.match(r"^[A-Za-z]:", e):
+                plans[f][1].append(e)
+    profs = []
+    for x in [plans[f][0] for f in order] + ([] if rprofs == "-" else rprofs.split(",")):
+        x = x.strip()
+        if x and x != "auto" and x not in profs:
+            profs.append(x)
+    entries = [e for f in order for e in plans[f][1]]
+    cpath = os.path.join(root, "CONTRACTS.md")
+    rows = table_rows(cpath, ["contract", "files", "check"]) if os.path.isfile(cpath) else None
+    touched = bool(rows) and any(touches(root, e, p) for _n, r in rows for p in patterns(r.get("files", "")) for e in entries)
+    if len(profs) < 2 and not touched:
+        return
+    if "CONTRACTS.md" in entries:
+        return  # a plan of this phase writes it: its rows are judged by precheck
+    if not os.path.isfile(cpath):
+        print("W\tthe phase uses %d profiles (%s) and there is no CONTRACTS.md: a plan should list there the files"
+              " they share and how precheck checks them, or the objective should say they share none" % (len(profs), ", ".join(profs)))
+        return
+    if rows is None:
+        print("E\tCONTRACTS.md has no table with the columns Contract, Files, Owner, Readers, Check")
+        return
+    for n, r in rows:
+        name = r.get("contract", "").strip("`") or "CONTRACTS.md:%d" % n
+        bare = r.get("check", "").strip().strip("`").strip()
+        low = bare.lower()
+        if low in ("", "-", "none"):
+            print("W\tCONTRACTS.md, contract '%s': no Check, so precheck leaves it to the verifier; a command or a built-in"
+                  " (%s) makes it a script, manual: <what to compare> says it is meant" % (name, ", ".join(BUILTINS)))
+        elif not (low in BUILTINS or low == "manual" or low.startswith(("manual:", "rubric:"))):
+            print("C\t%s\t%s" % (name, bare))
+        if "owner" not in r:
+            continue
+        owners = [x.strip().strip("`").lower() for x in r["owner"].split(",") if x.strip().strip("`")]
+        if not owners:
+            print("W\tCONTRACTS.md, contract '%s': no Owner (the profile that writes its files)" % name)
+            continue
+        pats = patterns(r.get("files", ""))
+        for f in order:
+            prof, ents = plans[f]
+            if not prof or prof.lower() in owners:
+                continue
+            hit = next((e for e in ents if any(touches(root, e, p) for p in pats)), None)
+            if hit:
+                print("W\t%s: changes %s, part of contract '%s' owned by %s, but the plan's profile is %s: the owner"
+                      " should change it, or the objective should say why" % (f, hit, name, ", ".join(owners), prof))
+
+
 def emit(st, out):
     sys.stdout.write("#contracts %d %d %d %d\n" % (st["p"], st["f"], st["m"], st["s"]))
     for line in out:
@@ -324,6 +394,8 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     if a[:1] == ["section"] and len(a) == 4:
         section(a[1], a[2], a[3])
+    elif a[:1] == ["plan"] and len(a) == 4:
+        plan(a[1], a[2], a[3])
     else:
         print(__doc__)
         sys.exit(2)

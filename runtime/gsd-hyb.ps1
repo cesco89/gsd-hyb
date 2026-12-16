@@ -2221,12 +2221,14 @@ function Invoke-PlanCheckRun($conf, [string]$phase) {
     $dir = Join-Path $Root ".gsd/phases/$phase"
     $d = Get-ProfDefault $conf; $allowed = Get-ProfAllowed $conf; $rp = Get-RoadmapProfiles $phase
     $bash = Get-CheckBash
-    $errs = @(); $warns = @(); $np = 0; $nt = 0; $wf = @()
+    $errs = @(); $warns = @(); $np = 0; $nt = 0; $wf = @(); $ctl = @()
     foreach ($f in (Get-PhaseFiles $phase '-PLAN\.md$')) {
         if (Test-Path -LiteralPath (Join-Path $dir ($f.Substring(0, $f.Length - 8) + "-SUMMARY.md")) -PathType Leaf) { continue }
         $np++
         $pp = Join-Path $dir $f
         $w = Get-FrontValue $pp "wave"; $p = Get-FrontValue $pp "profile"
+        $cpf = if ($p -ne "") { $p } else { $d }; if ($cpf -ceq "auto") { $cpf = "" }
+        $ctl += "$f`t$cpf`t"
         if ($w -eq "") { $errs += "${f}: no wave: in the frontmatter" }
         $ag = Get-FrontValue $pp "agent"
         if ($ag -ceq "artist") { if ((Get-C $conf "artist") -cne "on") { $errs += "${f}: agent: artist, but the image agent is off (artist=on in the config, or make the images checkpoint tasks)" } }
@@ -2237,6 +2239,7 @@ function Invoke-PlanCheckRun($conf, [string]$phase) {
         $tasks = Get-PlanTasks $pp
         foreach ($task in $tasks) {
             foreach ($x in $task.files) {
+                $ctl += "$f`t$cpf`t$x"
                 foreach ($e in $wf) { if ($e.w -ceq $w -and $e.x -ceq $x -and $e.f -cne $f) { $errs += "$x is in $($e.f) and $f, both wave ${w}: plans of one wave run in parallel"; break } }
                 $wf += ,@{ w = $w; x = $x; f = $f }
             }
@@ -2258,6 +2261,21 @@ function Invoke-PlanCheckRun($conf, [string]$phase) {
         if ($tasks.Count -gt 3) { $warns += "${f}: $($tasks.Count) tasks (GSD plans have 2-3)" }
     }
     if ($np -eq 0) { $errs += "no plans to check (every *-PLAN.md without a SUMMARY)" }
+    # contracts between profiles (CONTRACTS.md): a mixed phase lists the files its profiles share
+    $cpy = Get-CheckPython
+    if ($cpy -ne "") {
+        $ctf = New-TempFile (Join-Lines $ctl)
+        $crp = if ($rp.Count -gt 0) { $rp -join "," } else { "-" }
+        foreach ($l in @(Invoke-PyTool $cpy "contracts.py" @("plan", $Root, $ctf, $crp))) {
+            if ($l.StartsWith("E`t")) { $errs += $l.Substring(2) }
+            elseif ($l.StartsWith("W`t")) { $warns += $l.Substring(2) }
+            elseif ($l.StartsWith("C`t")) {
+                $parts = $l.Substring(2).Split([char[]]"`t", 2)
+                if ($bash -and (Invoke-Check $bash $parts[1] 30 "" -SyntaxOnly).code -ne 0) { $errs += "CONTRACTS.md, contract '$($parts[0])': its Check is not valid bash (only the command; write a | inside a cell as \|)" }
+            }
+        }
+        Remove-Item -Force -LiteralPath $ctf -ErrorAction SilentlyContinue
+    } elseif (Test-Path -LiteralPath (Join-Path $Root "CONTRACTS.md") -PathType Leaf) { $warns += "contracts: not checked (needs Python 3)" }
     # new packages: deps: in one wave-1 plan, each in the Dependencies table of RESEARCH.md
     if (Test-DepsPhase $conf $phase) {
         if (Test-DepsPy) {

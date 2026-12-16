@@ -1074,6 +1074,7 @@ step "init-config C" init-config --preset C
 step "set profiles" set project.profiles=code,writing,design project.profile=code
 step "precheck mixed phase, no CONTRACTS.md" precheck --phase 1
 step "precheck one profile, no CONTRACTS.md (no section)" precheck --phase 3
+step "plan-check mixed phase, no CONTRACTS.md" plan-check --phase 1
 for d in "$P_PS" "$P_SH"; do
   cat > "$d/CONTRACTS.md" <<'CT'
 # Contracts
@@ -1092,6 +1093,8 @@ done
 step "precheck contracts (failures)" precheck --phase 1
 step "precheck one profile touching a contract folder" precheck --phase 2
 step "precheck one profile, no contract touched (no section)" precheck --phase 3
+step "plan-check contracts (bad check, owners)" plan-check --phase 1
+step "plan-check one profile touching a contract" plan-check --phase 2
 for d in "$P_PS" "$P_SH"; do
   printf 'x' > "$d/assets/lamp.png"
   printf -- '---\nid: cove\nimage: assets/cove.png\n---\nYou see ../../assets/lamp.png.\n' > "$d/story/scenes/cove.md"
@@ -1106,8 +1109,11 @@ done
 step "precheck tokens not JSON, no ASSETS.md" precheck --phase 1
 for d in "$P_PS" "$P_SH"; do printf '# Contracts\n\nScenes are shared.\n' > "$d/CONTRACTS.md"; done
 step "precheck CONTRACTS.md without a table" precheck --phase 1
+step "plan-check CONTRACTS.md without a table" plan-check --phase 1
 for d in "$P_PS" "$P_SH"; do printf '| Contract | Files | Check |\n|---|---|---|\n' > "$d/CONTRACTS.md"; done
 step "precheck contract table without rows" precheck --phase 1
+for d in "$P_PS" "$P_SH"; do rm -f "$d/CONTRACTS.md"; sed -i 's|<files>story/scenes/cove.md</files>|<files>story/scenes/cove.md, CONTRACTS.md</files>|' "$d/.gsd/phases/1/1-PLAN.md"; done
+step "plan-check (a plan writes CONTRACTS.md)" plan-check --phase 1
 
 echo
 echo "passed: $PASS  failed: $FAIL"

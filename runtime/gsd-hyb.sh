@@ -1687,8 +1687,8 @@ roadmap_profiles() {
 # per problem; returns 1 when there are errors
 plan_check_run() {
   local phase="$1" dir="$ROOT/.gsd/phases/$1" f tmp rec kind ty name cmd files have hd w p d allowed rp
-  local np=0 nt=0 errs="" warns="" ne=0 nw=0 tasks first seen wave_files="" status attempt retries bl
-  tmp="$(mktemp)"; d="$(prof_default)"; allowed="$(prof_allowed)"; rp="$(roadmap_profiles "$phase")"
+  local np=0 nt=0 errs="" warns="" ne=0 nw=0 tasks first seen wave_files="" status attempt retries bl ctf cpf cpy
+  tmp="$(mktemp)"; ctf="$(mktemp)"; d="$(prof_default)"; allowed="$(prof_allowed)"; rp="$(roadmap_profiles "$phase")"
   add_e() { errs="${errs}- $1
 "; ne=$((ne + 1)); }
   add_w() { warns="${warns}- $1
@@ -1715,6 +1715,8 @@ plan_check_run() {
     [ -f "$dir/${f%-PLAN.md}-SUMMARY.md" ] && continue   # already executed
     np=$((np + 1)); tasks=0
     w="$(front_value "$dir/$f" wave)"; p="$(front_value "$dir/$f" profile)"
+    cpf="${p:-$d}"; [ "$cpf" = auto ] && cpf=""
+    printf '%s\t%s\t\n' "$f" "$cpf" >> "$ctf"
     [ -n "$w" ] || add_e "$f: no wave: in the frontmatter"
     case "$(front_value "$dir/$f" agent)" in
       "") ;;
@@ -1735,6 +1737,7 @@ plan_check_run() {
         D) hd="$rec" ;;
         F) files="${files:+$files
 }$rec"
+           printf '%s\t%s\t%s\n' "$f" "$cpf" "$rec" >> "$ctf"
            seen="$(printf '%s' "$wave_files" | awk -F '\t' -v w="$w" -v x="$rec" -v f="$f" '$1 == w && $2 == x && $3 != f { print $3; exit }')"
            [ -n "$seen" ] && add_e "$rec is in $seen and $f, both wave $w: plans of one wave run in parallel"
            wave_files="$wave_files$w	$rec	$f
@@ -1749,6 +1752,22 @@ $(phase_files "$phase" '-PLAN\.md$')
 EOF2
   rm -f "$tmp"
   [ $np -gt 0 ] || add_e "no plans to check (every *-PLAN.md without a SUMMARY)"
+  # contracts between profiles (CONTRACTS.md): a mixed phase lists the files its profiles share
+  cpy="$(check_python)"
+  if [ -n "$cpy" ]; then
+    while IFS= read -r rec; do
+      case "$rec" in
+        E"	"*) add_e "${rec#E	}" ;;
+        W"	"*) add_w "${rec#W	}" ;;
+        C"	"*) rec="${rec#C	}"
+          "${BASH:-bash}" -n -c "${rec#*	}" < /dev/null > /dev/null 2>&1 \
+            || add_e "CONTRACTS.md, contract '${rec%%	*}': its Check is not valid bash (only the command; write a | inside a cell as \\|)" ;;
+      esac
+    done <<EOF6
+$("$cpy" "$RUNTIME_DIR/tools/contracts.py" plan "$ROOT" "$ctf" "$(printf '%s' "${rp:--}" | tr ' ' ',')" 2>&1 | tr -d '\r')
+EOF6
+  elif [ -f "$ROOT/CONTRACTS.md" ]; then add_w "contracts: not checked (needs Python 3)"; fi
+  rm -f "$ctf"
   # new packages: deps: in one wave-1 plan, each in the Dependencies table of RESEARCH.md
   if deps_phase_on "$phase"; then
     if deps_py; then

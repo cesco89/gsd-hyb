@@ -132,6 +132,10 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   built-in (`assetrefs`: asset paths named in the files are rows of `ASSETS.md` and exist;
   `tokens`: hex colours in stylesheets, SVG and HTML are values of `DESIGN_TOKENS.json`) or
   manual. Text work in `runtime/tools/contracts.py` (Python 3, standard library).
+  `plan-check` warns when a mixed phase has no `CONTRACTS.md` and no plan writes it, when a plan
+  changes a contract's files without being of its Owner profile, and when a contract has no Check
+  or no Owner; a Check that is not valid bash is an error. The planner (Gemini block and Claude
+  prompt) writes `CONTRACTS.md` in a wave-1 plan of a mixed phase.
 
 ### Fixed
 - `cleanup` kept a verifier's worktree after `/refactor` because its `PRECHECK.md` differed from

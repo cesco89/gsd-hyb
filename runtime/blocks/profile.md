@@ -19,5 +19,12 @@
 > 4. Planner: a task's `<verify>` holds only what precheck can run with bash, one or more
 >    command lines, or a single `manual: <check>` or `rubric: <criterion>` line. Never add prose
 >    to a command (not `pytest -q (exit 0)`): the expected result goes in `<done>`.
+>    In a phase with two or more profiles, a wave-1 plan creates or updates `CONTRACTS.md` at the
+>    project root: one row per set of files one profile writes and another reads, columns
+>    `Contract | Files | Owner | Readers | Check`. Check is a command precheck runs (for a format
+>    the project owns, such as scene files, the project's own validator), `assetrefs` (asset paths
+>    named in the files are rows of `ASSETS.md`), `tokens` (colours come from
+>    `DESIGN_TOKENS.json`) or `manual: <what to compare>`. Only a plan of the Owner profile
+>    changes a contract's files.
 > 5. Write `profile: <name>` in the frontmatter of every `.gsd/` file you create (plans,
 >    summaries, reports).

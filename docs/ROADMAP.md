@@ -252,8 +252,9 @@ text partly in English, an untracked `__pycache__/`.
       and phase-level integration checks in `precheck` (2026-12-16): `CONTRACTS.md` (Contract,
       Files, Owner, Readers, Check); built-ins `assetrefs` and `tokens`, a command for formats
       the project owns (the scene graph is the engine's own validator, not a built-in).
-- [ ] `plan-check` rules for contracts (a mixed phase without `CONTRACTS.md`, a plan writing a
-      contract it does not own, a contract without a check) and the planner's instruction.
+- [x] `plan-check` rules for contracts (a mixed phase without `CONTRACTS.md`, a plan writing a
+      contract it does not own, a contract without a check) and the planner's instruction
+      (2026-12-16; warnings, except a Check that is not valid bash).
 - [?] Model per profile (`<role>@<profile>.*`) only if phase 2 shows a gain; a `route --plan <file>`
       command decides the agent or command, the exec block only runs it.
 - [ ] Bench task `t5`: mini adventure with engine, scenes and assets.

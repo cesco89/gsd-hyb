@@ -667,13 +667,14 @@ row per contract:
 | Contract | Files | Owner | Readers | Check |
 |---|---|---|---|---|
 | Scenes | story/scenes/*.md | writing | code | `python -m advengine check story/scenes` |
-| Scene images | story/scenes/*.md, ASSETS.md | design | writing | assetrefs |
+| Scene images | story/scenes/*.md, ASSETS.md | writing, design | code | assetrefs |
 | Colours | DESIGN_TOKENS.json, web/ | design | code | tokens |
 | Tone | STYLE.md | writing | design | manual: the verifier compares |
 ```
 
 - **Files**: paths, folders (ending in `/`) or globs, separated by commas. **Owner** is the
-  profile that writes them, **Readers** the profiles that depend on them.
+  profile (or profiles, comma-separated) that writes them, **Readers** the profiles that depend
+  on them.
 - **Check**: a command (run from the project root like a `<verify>`; write a `|` inside it as
   `\|`), a built-in, or empty / `-` / `manual: ...` for the verifier. Built-ins:
 
@@ -688,6 +689,10 @@ row per contract:
   SKIP that says so. Needs Python 3 (`runtime/tools/contracts.py`, standard library).
 - A project-specific format (scene files, level data) is checked by the project's own validator,
   named as the contract's command: gsd-hyb has no built-in for formats it does not know.
+- The planner writes `CONTRACTS.md` in a wave-1 plan of the first mixed phase. `plan-check` then
+  warns when a mixed phase has no `CONTRACTS.md` (and no plan writes it), when a plan changes a
+  contract's files but its profile is not the Owner, and when a contract has no Check or no
+  Owner; a Check that is not valid bash is an error.
 
 ### Code tools
 
@@ -1019,7 +1024,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `refactor --phase N [--force]` \| `refactor --phase N --gate [--status S]` | `/refactor`: check the phase and gather the findings into `REFACTOR-INPUT.md` (no findings: `status: skipped`); after the refactorer, check its commits, undo the failing ones and write `REFACTOR.md`. Its last lines say what to run next |
 | `checkpoint --phase N [--plan n --answer "..."]` | List the phase's plans stopped at a checkpoint, or record the user's answer to one (refused while its commits sit on an unmerged branch) |
 | `asset --from F --to P [--size WxH] [--fit cover\|contain] [--format png\|jpg\|webp]` | Place a generated image in the project at its size and format (Python with Pillow) |
-| `plan-check --phase N` | Check the phase's plans before `/execute` (frontmatter, `<verify>` is valid bash, `<done>`, same-wave file conflicts, roadmap profile, `deps:`); write `PLAN-CHECK.md`; exit 1 on errors. The last line says whether the planner may fix them once |
+| `plan-check --phase N` | Check the phase's plans before `/execute` (frontmatter, `<verify>` is valid bash, `<done>`, same-wave file conflicts, roadmap profile, `deps:`, `CONTRACTS.md`); write `PLAN-CHECK.md`; exit 1 on errors. The last line says whether the planner may fix them once |
 | `deps-check --phase N` \| `--package <eco>:<name>@<version>[,...]` | Check the packages of the phase's Dependencies table (or the ones named) on their public registries and OSV.dev; write `DEPS-CHECK.md` (`--phase`); exit 1 on errors. The last line says whether the researcher may fix them once |
 | `report [--phase N]` | Cost, quota and verification per phase, then advice |
 | `handoff` | Write `.gsd/HANDOFF.md` for the last verified phase |
