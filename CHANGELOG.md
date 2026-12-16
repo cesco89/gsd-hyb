@@ -125,6 +125,13 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
 - Clean-code rules in the `code` and `data` profiles: only what the task needs, plain code, reuse
   before extracting, no rule suppression without a reason; the reviewer looks for dead code and
   needless abstractions.
+- **Contracts between profiles** (mixed projects): `CONTRACTS.md` at the project root lists the
+  files one profile writes and another reads (Contract, Files, Owner, Readers, Check). `precheck`
+  adds an "Integration checks" section when the phase's plans use two or more profiles or touch a
+  contract's files: each contract's check is a command (e.g. the engine's own scene validator), a
+  built-in (`assetrefs`: asset paths named in the files are rows of `ASSETS.md` and exist;
+  `tokens`: hex colours in stylesheets, SVG and HTML are values of `DESIGN_TOKENS.json`) or
+  manual. Text work in `runtime/tools/contracts.py` (Python 3, standard library).
 
 ### Fixed
 - `cleanup` kept a verifier's worktree after `/refactor` because its `PRECHECK.md` differed from

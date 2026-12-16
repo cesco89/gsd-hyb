@@ -649,11 +649,45 @@ runs it before the call. It writes `.gsd/phases/N/PRECHECK.md` with:
   uses links; `code` and `data` rely on their verify commands;
 - every script in `.gsd/checks/` (`.sh`, `.py`, `.ps1`), run with the phase number as its argument
   (also in `GSD_PHASE`). Exit code 0 means pass. Use it for project rules, for example a checker
-  that every scene of a game is reachable.
+  that every scene of a game is reachable;
+- the **integration checks** of `CONTRACTS.md` (next section), when the phase's plans use two or
+  more profiles or touch a contract's files.
 
 The verifier cites a PASS instead of running the command again, as long as `commit:` in the file
 matches HEAD, and looks into every FAIL. It still judges every must-have itself. Commands cost no
 model tokens, so the verifier spends its tokens on judgement.
+
+### Contracts between profiles
+
+A mixed project (an engine, the scenes it loads, the images the scenes show) breaks where one
+profile's files meet another's. `CONTRACTS.md` at the project root lists those meeting points, one
+row per contract:
+
+```markdown
+| Contract | Files | Owner | Readers | Check |
+|---|---|---|---|---|
+| Scenes | story/scenes/*.md | writing | code | `python -m advengine check story/scenes` |
+| Scene images | story/scenes/*.md, ASSETS.md | design | writing | assetrefs |
+| Colours | DESIGN_TOKENS.json, web/ | design | code | tokens |
+| Tone | STYLE.md | writing | design | manual: the verifier compares |
+```
+
+- **Files**: paths, folders (ending in `/`) or globs, separated by commas. **Owner** is the
+  profile that writes them, **Readers** the profiles that depend on them.
+- **Check**: a command (run from the project root like a `<verify>`; write a `|` inside it as
+  `\|`), a built-in, or empty / `-` / `manual: ...` for the verifier. Built-ins:
+
+  | Check | What it does |
+  |-------|--------------|
+  | `assetrefs` | Every asset path named in the contract's files and the plans' `<files>` (images, sounds, fonts under a folder of `ASSETS.md`) is a row of `ASSETS.md` and exists. Rows that no file names are listed as information |
+  | `tokens` | Every hex colour in those `.css`, `.scss`, `.less`, `.svg` and `.html` files is a value of `DESIGN_TOKENS.json` (`#fff` and `#ffffff` are the same). Named and `rgb()` colours are not checked |
+
+- `precheck` adds the section "Integration checks" when the phase's plans use two or more
+  profiles, or when a plan's `<files>` touch a contract's Files. Every contract is then checked,
+  also when the phase changed only one side of it. A mixed phase without `CONTRACTS.md` gets a
+  SKIP that says so. Needs Python 3 (`runtime/tools/contracts.py`, standard library).
+- A project-specific format (scene files, level data) is checked by the project's own validator,
+  named as the contract's command: gsd-hyb has no built-in for formats it does not know.
 
 ### Code tools
 
@@ -945,6 +979,7 @@ earlier phases. `handoff` writes it on demand.
 | `.gsd/checks/` | Your project checks and `banned.txt` | Yes |
 | `.agents/agents/gsd-hyb-artist.md` | Image agent, only with `artist=on` (generated) | Yes |
 | `ART_BIBLE.md`, `ASSETS.md`, `assets/` | Image contracts and the images (design projects) | Yes (consider Git LFS for `assets/`) |
+| `CONTRACTS.md` | Files shared between profiles and how `precheck` checks them (mixed projects) | Yes |
 
 The config is a plain `key=value` file. Change it with `/gsd-hyb`, or with `set` followed by
 `apply`. Every value is validated; for example, full Gemini model ids are rejected, and an invalid

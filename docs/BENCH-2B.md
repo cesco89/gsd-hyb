@@ -150,8 +150,9 @@ What caught each defect in set 2:
 | D6 | `a-flags` |
 
 - **B5, phase 4 exit: met.** The scene check run by `precheck` catches 6 of 6, with no failure on
-  the clean story. It is a project check (`.gsd/checks/scenes.py`). Phase 7 makes it a built-in
-  and checks the exit again.
+  the clean story. It is a project check (`.gsd/checks/scenes.py`). Phase 7 does not make it a
+  built-in, because the scene format is the project's own: a mixed project names the engine's
+  validator as the check of a `CONTRACTS.md` contract, and `t5` checks the exit again.
 - **B6, phase 5 exit: met, with a caveat.** The acceptance checks, written from SPEC and the plans
   only, catch 6 of 6 with no false failure.
   - The comparison with the plans' own checks cannot be made on the skeleton. Those checks name

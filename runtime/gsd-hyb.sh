@@ -1615,6 +1615,8 @@ EOF
     else np=$((np + 1)); printf '### %s: PASS (%s file(s))\n\n' "$chk" "$cnt" >> "$body"; fi
     rm -f "$probs"
   done
+  # --- files shared between profiles (CONTRACTS.md)
+  precheck_contracts
   # --- the project's own test suite, linter and type checker (code and data plans)
   precheck_code "$phase"
   precheck_deps "$phase"
@@ -1925,6 +1927,47 @@ $(cat "$keys")
   } > "$f"
   rm -f "$out" "$keys"
   echo "baseline: commit $base; ${sum#, } -> .gsd/phases/$phase/BASELINE.md"
+}
+
+# precheck_contracts: the "Integration checks" section of PRECHECK.md, for a phase with 2 or more
+# profiles or one that touches a contract of CONTRACTS.md (runs inside precheck_run and uses its
+# body, counters, emit_run, files and profs). tools/contracts.py writes the section and judges the
+# built-in checks; a command row comes back as "@run<TAB><title><TAB><command>" and runs here.
+precheck_contracts() {
+  local sec rest hdr line ctitle ccmd crc nprof=0 p cpy
+  for p in $profs; do [ "$p" = auto ] || nprof=$((nprof + 1)); done
+  [ -f "$ROOT/CONTRACTS.md" ] || [ "$nprof" -ge 2 ] || return 0
+  cpy="$(check_python)"
+  if [ -z "$cpy" ]; then
+    ns=$((ns + 1)); printf '## Integration checks (CONTRACTS.md)\n\n### contracts: SKIP (needs Python 3)\n\n' >> "$body"; return 0
+  fi
+  sec="$(mktemp)"; rest="$(mktemp)"
+  printf '%s\n' "$files" > "$rest"
+  "$cpy" "$RUNTIME_DIR/tools/contracts.py" section "$ROOT" "$rest" "$nprof" 2>&1 | tr -d '\r' > "$sec"
+  hdr="$(head -n 1 "$sec")"
+  case "$hdr" in
+    "#contracts off") rm -f "$sec" "$rest"; return 0 ;;
+    "#contracts "[0-9]*)
+      set -- ${hdr#\#contracts }
+      np=$((np + $1)); nf=$((nf + $2)); nm=$((nm + $3)); ns=$((ns + $4))
+      tail -n +2 "$sec" > "$rest" ;;
+    *) ns=$((ns + 1))
+      printf '## Integration checks (CONTRACTS.md)\n\n### contracts: SKIP (tools/contracts.py failed: %s)\n\n' "$hdr" >> "$body"
+      rm -f "$sec" "$rest"; return 0 ;;
+  esac
+  while IFS= read -r line; do
+    case "$line" in
+      "@run	"*)
+        line="${line#@run	}"; ctitle="${line%%	*}"; ccmd="${line#*	}"
+        if ! "${BASH:-bash}" -n -c "$ccmd" < /dev/null > "$out" 2>&1; then crc=258
+        else crc="$(run_check "$out" "$to" "${BASH:-bash}" -c "exec 2>&1
+$ccmd")"; fi
+        emit_run "$ctitle" "$ccmd" "$crc" "$out" ;;
+      "@fail	"*) add_fail "${line#@fail	}" ;;
+      *) printf '%s\n' "$line" >> "$body" ;;
+    esac
+  done < "$rest"
+  rm -f "$sec" "$rest"
 }
 
 # precheck_code <phase>: the "Code tools" section of PRECHECK.md (runs inside precheck_run and uses

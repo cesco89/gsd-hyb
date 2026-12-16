@@ -1053,6 +1053,62 @@ step "refactor (1.1 config: off)" refactor --phase 1
 step "set quality.level=quality (adds the refactor keys)" set quality.level=quality
 step "status (quality level)" status
 
+# ---------------------------------------------------------------- scenario 13: contracts between profiles
+echo; echo "scenario 13: contracts"
+P_PS="$WORK/ps13/proj"; P_SH="$WORK/sh13/proj"
+make_project "$P_PS"; make_project "$P_SH"
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd/phases/1" "$d/.gsd/phases/2" "$d/.gsd/phases/3" "$d/story/scenes" "$d/assets" "$d/web"
+  printf '# Roadmap\n\n## Phases\n\n### Phase 1: Act one\n**Profile:** code, writing, design\n\n### Phase 2: Engine\n**Profile:** code\n\n### Phase 3: Notes\n**Profile:** writing\n' > "$d/.gsd/ROADMAP.md"
+  printf -- '---\nphase: 1\nplan: 1\nwave: 1\nprofile: writing\n---\n\n<task type="auto"><name>Scenes</name><files>story/scenes/cove.md</files><verify>rubric: the voice matches STYLE.md</verify></task>\n' > "$d/.gsd/phases/1/1-PLAN.md"
+  printf -- '---\nphase: 1\nplan: 2\nwave: 1\nprofile: design\n---\n\n<task type="auto"><name>Look</name><files>ASSETS.md, web/style.css</files><verify>rubric: the look matches ART_BIBLE.md</verify></task>\n' > "$d/.gsd/phases/1/2-PLAN.md"
+  printf -- '---\nphase: 2\nplan: 1\nwave: 1\nprofile: code\n---\n\n<task type="auto"><name>Loader</name><files>story/scenes/</files><verify>rubric: loads every scene</verify></task>\n' > "$d/.gsd/phases/2/1-PLAN.md"
+  printf -- '---\nphase: 3\nplan: 1\nwave: 1\nprofile: writing\n---\n\n<task type="auto"><name>Notes</name><files>docs/notes.md</files><verify>rubric: clear</verify></task>\n' > "$d/.gsd/phases/3/1-PLAN.md"
+  printf -- '---\nid: cove\nimage: assets/cove.png\n---\nYou see ../../assets/lamp.png, assets/ghost.png and other/pic.png.\n' > "$d/story/scenes/cove.md"
+  printf '| Id | Path | Size | Format | Status |\n|---|---|---|---|---|\n| cove | assets/cove.png | 64x64 | png | approved |\n| lamp | assets/lamp.png | 64x64 | png | approved |\n| sea | assets/sea.png | 64x64 | png | planned |\n| gull | assets/gull.png | 64x64 | png | approved |\n' > "$d/ASSETS.md"
+  printf 'x' > "$d/assets/cove.png"
+  printf '{"color": {"bg": "#FFF", "fg": "#112233", "accent": ["#abc8"]}}\n' > "$d/DESIGN_TOKENS.json"
+  printf '#main { color: #ffffff; }\n.a { background: #112233; border: 1px solid #abcdef }\n#fade:hover { color: #AABBCC88 }\n.b { color: #aabbcc88; }\n' > "$d/web/style.css"
+done
+step "init-config C" init-config --preset C
+step "set profiles" set project.profiles=code,writing,design project.profile=code
+step "precheck mixed phase, no CONTRACTS.md" precheck --phase 1
+step "precheck one profile, no CONTRACTS.md (no section)" precheck --phase 3
+for d in "$P_PS" "$P_SH"; do
+  cat > "$d/CONTRACTS.md" <<'CT'
+# Contracts
+
+| Contract | Files | Owner | Readers | Check |
+|---|---|---|---|---|
+| Scenes | story/scenes/*.md | writing | code | `grep -q '^id:' story/scenes/cove.md` |
+| Scene images | `story/scenes/*.md`, ASSETS.md | design | writing | assetrefs |
+| Colours | DESIGN_TOKENS.json, web/ | design | code | tokens |
+| Tone | STYLE.md | writing | design | manual: compare by eye |
+| Endings | story/scenes/ | writing | code | `printf 'a\n' \| grep -q b` |
+| Broken | x | code | code | `echo (` |
+| Fonts | DESIGN_TOKENS.json | design | code | |
+CT
+done
+step "precheck contracts (failures)" precheck --phase 1
+step "precheck one profile touching a contract folder" precheck --phase 2
+step "precheck one profile, no contract touched (no section)" precheck --phase 3
+for d in "$P_PS" "$P_SH"; do
+  printf 'x' > "$d/assets/lamp.png"
+  printf -- '---\nid: cove\nimage: assets/cove.png\n---\nYou see ../../assets/lamp.png.\n' > "$d/story/scenes/cove.md"
+  printf '.a { background: #112233; color: #FFFFFF }\n' > "$d/web/style.css"
+  sed -i '/^| Endings\|^| Broken/d' "$d/CONTRACTS.md"
+done
+step "precheck contracts pass" precheck --phase 1
+for d in "$P_PS" "$P_SH"; do
+  printf '{"color": {"bg": "#fff",}}\n' > "$d/DESIGN_TOKENS.json"
+  rm -f "$d/ASSETS.md"
+done
+step "precheck tokens not JSON, no ASSETS.md" precheck --phase 1
+for d in "$P_PS" "$P_SH"; do printf '# Contracts\n\nScenes are shared.\n' > "$d/CONTRACTS.md"; done
+step "precheck CONTRACTS.md without a table" precheck --phase 1
+for d in "$P_PS" "$P_SH"; do printf '| Contract | Files | Check |\n|---|---|---|\n' > "$d/CONTRACTS.md"; done
+step "precheck contract table without rows" precheck --phase 1
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

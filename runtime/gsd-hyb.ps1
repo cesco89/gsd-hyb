@@ -2022,6 +2022,38 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
         else { $st.p++; [void]$body.Append("### ${chk}: PASS ($cnt file(s))$nl$nl") }
     }
 
+    # --- files shared between profiles (CONTRACTS.md): for a phase with 2 or more profiles or one
+    # that touches a contract. tools/contracts.py writes the section and judges the built-in checks;
+    # a command row comes back as "@run<TAB><title><TAB><command>" and runs here.
+    $nprof = @($profs | Where-Object { $_ -cne "auto" }).Count
+    if ((Test-Path -LiteralPath (Join-Path $Root "CONTRACTS.md") -PathType Leaf) -or $nprof -ge 2) {
+        $cpy = Get-CheckPython
+        if ($cpy -eq "") { $st.s++; [void]$body.Append("## Integration checks (CONTRACTS.md)$nl$nl### contracts: SKIP (needs Python 3)$nl$nl") }
+        else {
+            $ent = New-TempFile (Join-Lines $files)
+            $craw = Invoke-PyTool $cpy "contracts.py" @("section", $Root, $ent, "$nprof") -Raw
+            Remove-Item -Force -LiteralPath $ent -ErrorAction SilentlyContinue
+            $cls = @(($craw -replace '\n\z', '') -split "`n")
+            if ($cls[0] -match '^#contracts (\d+) (\d+) (\d+) (\d+)$') {
+                $st.p += [int]$Matches[1]; $st.f += [int]$Matches[2]; $st.m += [int]$Matches[3]; $st.s += [int]$Matches[4]
+                foreach ($line in @($cls | Select-Object -Skip 1)) {
+                    if ($line.StartsWith("@run`t")) {
+                        $parts = $line.Substring(5).Split([char[]]"`t", 2); $ctitle = $parts[0]; $ccmd = $parts[1]
+                        $scr = if ($bash) { "exec 2>&1$nl$ccmd" } else { "`$ErrorActionPreference = 'Continue'$nl& {$nl$ccmd$nl} 2>&1$nl" + 'exit $LASTEXITCODE' + $nl }
+                        $r = $null
+                        if ($bash) { $r = Invoke-Check $shellExe $ccmd $to "" -SyntaxOnly; if ($r.code -ne 0) { $r.code = 258 } else { $r = $null } }
+                        if ($null -eq $r) { $r = Invoke-Check $shellExe $scr $to "" }
+                        & $emit $ctitle $ccmd $r.code $r.out
+                    }
+                    elseif ($line.StartsWith("@fail`t")) { $script:fails += "  - " + $line.Substring(6) }
+                    else { [void]$body.Append("$line$nl") }
+                }
+            } elseif ($cls[0] -cne "#contracts off") {
+                $st.s++; [void]$body.Append("## Integration checks (CONTRACTS.md)$nl$nl### contracts: SKIP (tools/contracts.py failed: $($cls[0]))$nl$nl")
+            }
+        }
+    }
+
     # --- the project's own test suite, linter and type checker (code and data plans)
     if (Test-CodePhase $conf $phase) {
         Initialize-Code
