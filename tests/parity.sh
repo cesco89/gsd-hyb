@@ -697,6 +697,10 @@ for d in "$P_PS" "$P_SH"; do
   printf -- '---\nphase: 1\nplan: 1\nstatus: answered\ntype: decision\n---\n\n## CHECKPOINT REACHED\n\nOptions: chalk 5.3.0, kleur, or no library.\n\n## Answer\n\napproved: chalk 5.3.0\n' > "$d/.gsd/phases/1/1-CHECKPOINT.md"
 done
 step "lint --phase 1 (chalk approved at a checkpoint)" lint --phase 1
+# the answer is the option's label, as an executor writes it
+for d in "$P_PS" "$P_SH"; do sed -i 's/^approved: chalk 5.3.0$/approved: approve-chalk/' "$d/.gsd/phases/1/1-CHECKPOINT.md"; done
+step "lint --phase 1 (chalk approved by its option label)" lint --phase 1
+for d in "$P_PS" "$P_SH"; do sed -i 's/^approved: approve-chalk$/approved: chalk 5.3.0/' "$d/.gsd/phases/1/1-CHECKPOINT.md"; done
 step "precheck (Dependencies PASS, dayjs not installed)" precheck --phase 1 --timeout 20
 # kleur: in deps: and named in the checkpoint's options, but the answer chose chalk
 for d in "$P_PS" "$P_SH"; do

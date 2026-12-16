@@ -131,6 +131,10 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   the project's, which the refactor's precheck had rewritten. A worktree `.gsd/` file no longer
   counts as a loss when `sync` already saved that exact version in `.gsd-hyb/sync-backup/`, or
   when gsd-hyb wrote it (`generated_by: gsd-hyb ...`) and the project's copy is newer.
+- The dependency guard missed a package approved by its checkpoint option's label
+  (`approved: approve-pyyaml`) and reported it as undeclared. In a checkpoint answer, a label
+  made of a verb (`approve`, `add`, `use`, `install`, `keep`, `allow`, `accept`, `choose`), a
+  dash and a name also approves that name.
 
 ## [1.1.0] - 2026-12-13
 

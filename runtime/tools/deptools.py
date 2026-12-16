@@ -548,7 +548,15 @@ def approved(root, phase):
             tok = strip_version(tok.rstrip(".:-"))
             if tok:
                 out.add(norm(tok))
+                # an option label as the answer: approve-pyyaml also approves pyyaml
+                o = OPTION_LABEL.match(tok)
+                if o:
+                    out.add(norm(o.group(1)))
     return out
+
+
+# a checkpoint option label: a verb, a dash, then the package (approve-pyyaml, use-chalk)
+OPTION_LABEL = re.compile(r"(?:approved?|add|use|install|keep|allow|accept|choose)-(.+)$", re.I)
 
 
 def plan_check(root, phase, reg="off", skip="-"):
