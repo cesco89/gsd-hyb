@@ -1103,6 +1103,12 @@ for d in "$P_PS" "$P_SH"; do
 done
 step "precheck contracts pass" precheck --phase 1
 for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/tests"
+  printf 'def test_fixture():\n    assert load("assets/ghost.png")\n' > "$d/tests/test_look.py"
+  sed -i 's|<files>ASSETS.md, web/style.css</files>|<files>ASSETS.md, web/style.css, tests/test_look.py</files>|' "$d/.gsd/phases/1/2-PLAN.md"
+done
+step "precheck assetrefs skips a plan's test file" precheck --phase 1
+for d in "$P_PS" "$P_SH"; do
   printf '{"color": {"bg": "#fff",}}\n' > "$d/DESIGN_TOKENS.json"
   rm -f "$d/ASSETS.md"
 done

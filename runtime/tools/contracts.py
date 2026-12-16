@@ -20,7 +20,9 @@ judges it). A "|" inside a cell is written "\\|".
       phase has 2 or more profiles or a plan's <files> touch a contract's Files. First line:
       "#contracts off" (no section) or "#contracts <pass> <fail> <manual> <skipped>" for the rows
       this tool judged. Then the section; "@run<TAB><title><TAB><command>" asks the script to run a
-      command row in place, "@fail<TAB><text>" adds a line to the failure list.
+      command row in place, "@fail<TAB><text>" adds a line to the failure list. The built-in
+      assetrefs skips test files (tests/, test_*.py, *.test.js, ...) that only the plans' <files>
+      name: their asset paths are fixtures. A test file in the contract's Files is scanned.
   contracts.py plan <project root> <plans file> <roadmap profiles>
       The contract rules of plan-check, for a phase with 2 or more profiles or one whose plans
       touch a contract. <plans file>: "<plan><TAB><profile><TAB><file>" lines (an empty file
@@ -41,6 +43,10 @@ ASSET_EXT = "png|jpe?g|webp|gif|svg|bmp|ogg|wav|mp3|mp4|ttf|otf|woff2?"
 ASSET_REF = re.compile(r"(?<![\w/.-])((?:\.{1,2}/)*[\w][\w./-]*\.(?:" + ASSET_EXT + r"))(?![\w])", re.I)
 HEX = re.compile(r"(?<![\w&#/-])#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![\w-])")
 STYLE_EXT = (".css", ".scss", ".less", ".svg", ".html", ".htm")
+# test files (same pattern as refactortools): their asset paths are fixtures, so assetrefs skips them
+# when only a plan's <files> name them
+TEST_RX = re.compile(r"(^|/)(tests?|__tests__|spec|specs|testdata|fixtures|e2e)/|(^|/)test_[^/]*\.py$|_test\.(py|go|exs)$"
+                     r"|\.(test|spec)\.[a-z]+$|Tests?\.(java|kt|cs|swift)$|_spec\.rb$|_test\.dart$|(^|/)conftest\.py$")
 MAX_LIST = 20
 
 
@@ -147,8 +153,11 @@ def touches(root, entry, pat):
     return False
 
 
-def scan_files(root, entries, pats, source):
-    files = set(expand(root, entries)) | set(expand(root, pats))
+def scan_files(root, entries, pats, source, skip_tests=False):
+    planned = expand(root, entries)
+    if skip_tests:
+        planned = [f for f in planned if not TEST_RX.search(f)]
+    files = set(planned) | set(expand(root, pats))
     return sorted(f for f in files if f not in SOURCES and f != source)
 
 
@@ -294,7 +303,7 @@ def section(root, entries_file, nprofs):
             continue
         pats = patterns(r.get("files", ""))
         source = "ASSETS.md" if low == "assetrefs" else "DESIGN_TOKENS.json"
-        files = scan_files(root, entries, pats, source)
+        files = scan_files(root, entries, pats, source, skip_tests=low == "assetrefs")
         probs, info, scanned = (check_assetrefs if low == "assetrefs" else check_tokens)(root, files)
         if probs is None:
             st["s"] += 1

@@ -129,7 +129,8 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   files one profile writes and another reads (Contract, Files, Owner, Readers, Check). `precheck`
   adds an "Integration checks" section when the phase's plans use two or more profiles or touch a
   contract's files: each contract's check is a command (e.g. the engine's own scene validator), a
-  built-in (`assetrefs`: asset paths named in the files are rows of `ASSETS.md` and exist;
+  built-in (`assetrefs`: asset paths named in the files are rows of `ASSETS.md` and exist; test
+  files that only a plan's `<files>` name are skipped, as their paths are fixtures;
   `tokens`: hex colours in stylesheets, SVG and HTML are values of `DESIGN_TOKENS.json`) or
   manual. Text work in `runtime/tools/contracts.py` (Python 3, standard library).
   `plan-check` warns when a mixed phase has no `CONTRACTS.md` and no plan writes it, when a plan

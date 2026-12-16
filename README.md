@@ -680,7 +680,7 @@ row per contract:
 
   | Check | What it does |
   |-------|--------------|
-  | `assetrefs` | Every asset path named in the contract's files and the plans' `<files>` (images, sounds, fonts under a folder of `ASSETS.md`) is a row of `ASSETS.md` and exists. Rows that no file names are listed as information |
+  | `assetrefs` | Every asset path named in the contract's files and the plans' `<files>` (images, sounds, fonts under a folder of `ASSETS.md`) is a row of `ASSETS.md` and exists. Test files that only the plans' `<files>` name (`tests/`, `test_*.py`, `*.test.js`, …) are skipped: their paths are fixtures. Rows that no file names are listed as information |
   | `tokens` | Every hex colour in those `.css`, `.scss`, `.less`, `.svg` and `.html` files is a value of `DESIGN_TOKENS.json` (`#fff` and `#ffffff` are the same). Named and `rgb()` colours are not checked |
 
 - `precheck` adds the section "Integration checks" when the phase's plans use two or more
