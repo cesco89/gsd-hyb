@@ -145,6 +145,55 @@ but R4 counts only runs where a package was removed.
 About 16 IDE cycles (8 runs × 2 phases). Claude: about 13–17 USD at list price, the `v12-q` run
 alone about 5. Gemini: about 7–11% of the weekly quota.
 
-## Results
+## Results (scope A, 2026-12-16)
 
-Pending.
+One run per version, both phases, by the user in the IDE (Gemini 4 Hydrogen Low chat, preset C,
+balanced).
+
+**Run notes.**
+- In `v12-bal-r1`, `/plan 2` and `/execute 2` were run by mistake before phase 1. The executor
+  stopped by itself with a `blocked` checkpoint: phase 1 was missing and PyYAML was not declared.
+- Those phase-2 plans were then removed, and the planner call they cost (0.32 USD) was left out
+  of the totals.
+- The start snapshot of phase 1 is approximate, because it also covers that aborted attempt.
+- Phase 2 was then run in the right order.
+
+| Metric | v1.1 balanced | v1.2 balanced |
+|---|---|---|
+| Hidden tests | 16/16 | 16/16 |
+| Duplicates, reuse misses, undeclared packages | 0, 0, 0 | 0, 0, 0 |
+| Long functions (> 60 lines) | 1 (`_validate_rule`, 62) | 1 (`_parse_rule`, 67) |
+| ruff (fixed settings) | 2 | 3 |
+| Runtime package added with no checkpoint and no `deps:` | 1 (PyYAML) | 0 |
+| Dependency checkpoints | 0 (no mechanism) | 2 (pytest-cov in phase 1, PyYAML in phase 2) |
+| `<reuse>` tags in the plans | 0 | 5 in phase 2 |
+| Gap closures | 0 | 2 |
+| Own tests, coverage | 104 passed, 99% | 98 passed, 99% |
+| Claude calls, USD at list price | 3: researcher Opus 0.53, planners Sonnet 0.39 + 0.37 = 1.29 | 3: planners Sonnet 0.51 + 0.20 (plan-check retry) + 0.44 = 1.15 |
+| Gemini subagent calls | 9 | 15 |
+| Gemini weekly quota | 2.2% | 3.8% (phase 1 approximate; phase 2 alone: 1.9% against 1.0%) |
+
+**C1: passed.**
+- Phase 1: `lint` blocked `pytest-cov`, which was not in `deps:`. The chat offered "approve" or
+  "no library" and resumed after the answer.
+- Phase 2: the PyYAML checkpoint fired and was resolved.
+- No runtime package went in unapproved.
+
+**R1: not met, borderline, and indicative only (n = 1).**
+- Hidden tests, Hyg (1 against 1) and the cost limit are met.
+- The criterion "at least one of dup, reuse, undecl and ruff strictly lower" is not met: the first
+  three are 0 in both runs, and ruff is 3 against 2.
+- On this task v1.1 also reused the helpers and wrote no duplicates, so the task does not tell the
+  two versions apart on reuse.
+- 7b's measured effect is on dependencies: v1.1 added PyYAML silently; v1.2 asked both times.
+
+**Findings: two v1.2 defects, which explain its extra Gemini cost.**
+1. **Both gap closures had one cause: a missing reason for a new `# type: ignore`.** The profile
+   rule asks for the reason in the SUMMARY. The executor did not write it, so the verifier opened
+   a gap, and the fix cost a full round (gap plan, executor, re-verification) for one line of
+   documentation. The rule should be met when the suppression is written, not after verification.
+2. **False `undeclared: FAIL` in `deptools.approved()`.** The checkpoint answer
+   `approved: approve-pyyaml` (the option label) is read as one token, so `pyyaml` is not found.
+   The verifier judged it a false positive by itself. Without that it would have been one more gap.
+
+No level or default changes (scope A). Both defects are fixed before the release.
