@@ -117,6 +117,50 @@ On a generated skeleton story (14 scenes, filler prose), with `precheck` from th
 
 Gemini: 3 IDE runs of `/execute 1`, about 1% of the weekly quota each.
 
-## Results
+## Results (scope A, 2026-12-16)
 
-Pending.
+Two Claude calls, 0.89 USD at list price: planner 0.71, acceptance 0.18. The Claude 5-hour bucket
+went from 6% to 10%.
+
+- **Planner (Sonnet medium, writing):**
+  - 4 plans, 9 tasks; plan-check passed with 0 errors and 0 warnings;
+  - the first plan writes `STYLE.md`, `GLOSSARY.md` and `CONTINUITY.md` (with the scene graph);
+  - its `<verify>` commands load the story with the engine and assert each scene's exact choices,
+    flags and word range.
+- **Acceptance (Sonnet medium):** it wrote 8 checks from SPEC and the plans, without the code:
+  load, scene count, choices, endings, flags, graph, length, names.
+
+Planted defects in the skeleton story, which is placed in the project with the Sonnet plans:
+
+| Check set | Defects caught | Failures on the clean story |
+|---|---|---|
+| 1. plans' `<verify>` only | not measurable | all 8 (see below) |
+| 2. plus acceptance checks | **6 / 6** | none of the acceptance checks |
+| 3. plus project scene check | **6 / 6** | none from the scene check |
+
+What caught each defect in set 2:
+
+| Defect | Acceptance checks that failed |
+|---|---|
+| D1 | `a-graph` |
+| D2 | `a-endings`, `a-graph` |
+| D3 | `a-endings`, `a-flags`, `a-graph` |
+| D4 | `a-graph` |
+| D5 | `a-graph` |
+| D6 | `a-flags` |
+
+- **B5, phase 4 exit: met.** The scene check run by `precheck` catches 6 of 6, with no failure on
+  the clean story. It is a project check (`.gsd/checks/scenes.py`). Phase 7 makes it a built-in
+  and checks the exit again.
+- **B6, phase 5 exit: met, with a caveat.** The acceptance checks, written from SPEC and the plans
+  only, catch 6 of 6 with no false failure.
+  - The comparison with the plans' own checks cannot be made on the skeleton. Those checks name
+    the scene ids the planner chose (`cottage`, `lamp_room`, ...), so they fail on any story but
+    the one written for them, the clean one included.
+  - On a real output they would be strong rather than weak: they assert every scene's exact
+    choices.
+  - So `t4` does not show that acceptance adds a catch the plans miss. It shows that acceptance
+    alone covers the graph requirements.
+  - Per B6, `acceptance=on` for writing in balanced is not adopted (no measured gain over the
+    plans).
+- B1–B4 (executor and planner comparison, grader) were not run (scope A).
