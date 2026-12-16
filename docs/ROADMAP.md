@@ -5,11 +5,12 @@ Goal: the best trade-off between **result quality** and **token use**, for any k
 
 Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a measurement
 
-Where we are (2026-12-15): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
+Where we are (2026-12-17): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
 its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Phase 7b
 (code hygiene, added 2026-12-14): steps A, B, C and D are done. The IDE run of the `quality`
-level (NEXT 2.2) is done: two runs, with their fixes committed. Open: the hygiene bench (7b)
-together with bench 2b (`t4`, Gemini runs from the IDE), phase 7 and phase 8.
+level (NEXT 2.2) is done: two runs, with their fixes committed. The hygiene bench (7b) and bench
+2b ran in scope A (`docs/BENCH-7B.md`, `docs/BENCH-2B.md`). Phase 7 is done: its exit was met by
+the `t5` run (`docs/BENCH-T5.md`). Open: the smaller items (one defect found by `t5`) and phase 8.
 
 ---
 
@@ -256,10 +257,15 @@ text partly in English, an untracked `__pycache__/`.
       contract it does not own, a contract without a check) and the planner's instruction
       (2026-12-16; warnings, except a Check that is not valid bash).
 - [?] Model per profile (`<role>@<profile>.*`) only if phase 2 shows a gain; a `route --plan <file>`
-      command decides the agent or command, the exec block only runs it.
-- [ ] Bench task `t5`: mini adventure with engine, scenes and assets.
+      command decides the agent or command, the exec block only runs it. **Out of v1.2.0**
+      (bench 2b scope A showed no reason to add it).
+- [x] Bench task `t5`: mini adventure with engine, scenes and assets (kit 2026-12-16, IDE run
+      2026-12-16/17, `docs/BENCH-T5.md`): hidden checks 16/16, 0 gap closures, Claude 1.61 USD
+      list price. The planner wrote `CONTRACTS.md` unprompted.
 
-**Exit:** `t5` complete with every integration check passing.
+**Exit:** `t5` complete with every integration check passing. **Met** (2026-12-17): 3 contracts
+PASS (a command, `assetrefs`, `tokens`) and 1 manual contract checked by the verifier, with no FAIL
+or SKIP. Defect found: the artist's checkpoint writes no `CHECKPOINT.md` (NEXT 2.5).
 
 ## Phase 7b — Code hygiene: dependencies, reuse, clean code, refactor
 

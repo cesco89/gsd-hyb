@@ -163,14 +163,17 @@ quota: scale it down as bench 2a was (one run per variant, the variants that ans
 - Exit: a role × model × domain table, then presets per profile and per level updated only where
   the bench shows a gain. Results in `docs/BENCH-2B.md`.
 
-### 2.4 Phase 7: mixed projects — code work (low quota) plus one bench (Claude-heavy)
+### 2.4 Phase 7: mixed projects — code work (low quota) plus one bench (Claude-heavy) — done
 
-- Cross-profile contracts (scene files, `STORY_BIBLE.md`, `DESIGN_TOKENS.json`, `ASSETS.md`) and
-  phase-level integration checks in `precheck`.
-- `[?]` Model per profile (`<role>@<profile>.*`) only if bench 2b shows a gain; then a
-  `route --plan <file>` command decides the agent, and the exec block only runs it.
-- Bench task `t5`: mini adventure with engine, scenes and assets.
-- Exit: `t5` complete with every integration check passing.
+- Done: cross-profile contracts (`CONTRACTS.md`) and phase-level integration checks in `precheck`
+  (`f4189fa`); `plan-check` contract rules and the planner's instruction (`baa449c`).
+- Out of v1.2.0: the model per profile (`<role>@<profile>.*`), because bench 2b scope A showed no
+  gain.
+- Done: bench task `t5`, one IDE run `bal-r1` (`docs/BENCH-T5.md`):
+  - hidden checks 16/16, verification 14/14 at the first attempt, 0 gap closures;
+  - Claude 1.61 USD list price, Gemini −2.2% of the weekly quota;
+  - the planner wrote `CONTRACTS.md` unprompted (4 contracts).
+- **Exit met:** every integration check passed (3 PASS, 1 manual row checked by the verifier).
 
 ### 2.5 Smaller items
 
@@ -179,6 +182,14 @@ quota: scale it down as bench 2a was (one run per variant, the variants that ans
 - `[?]` `spec-review` (one Opus call that reviews SPEC.md before the roadmap): only if a bench
   shows fewer gap closures.
 - Palette reduction in `asset`: only if a real project needs it.
+- **Defect from `t5` (fix before the release):**
+  - the artist returns `status: checkpoint` but writes no `<n>-CHECKPOINT.md`, because
+    `blocks/checkpoint-agent.md` is patched only into `gsd-executor`;
+  - so `gsd-hyb checkpoint --plan N` fails, the answer is not recorded, and a resume in a new
+    chat has no continuation file.
+- Candidates from `t5`, if cheap:
+  - scene images stay `draft` in `ASSETS.md`, because no step promotes them;
+  - the Hydrogen Low chat closed only wave 1 (no `lint-artifacts` after waves 2–4).
 
 ### 2.6 Release v1.2.0
 
