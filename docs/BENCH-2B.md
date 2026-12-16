@@ -10,6 +10,19 @@ are weak). The harness lives outside this repository: `bench-harness/bench2b.py`
 `bench-harness/t4/`, and the IDE kits in `t4-test/`. The runtime is `dev/v1.2` pinned at `f1f10a3`,
 preset C, level balanced, profile `writing`.
 
+## Scope A (decided 2026-12-16, before any model run)
+
+Only the two exit checks run for v1.2.0:
+
+- **Calls:** two Claude calls, about 0.8 USD at list price, and no IDE run:
+  - the Sonnet medium planner writes the plans;
+  - one real `claude-run --role acceptance` writes its checks from SPEC and those plans.
+- **Story:** the defects are planted in the generated skeleton story, placed inside the project
+  that has the Sonnet plans (`bench2b.py planted skeleton`). B5 and B6 apply as written.
+- **Deferred,** with no change to the defaults:
+  - the executor and planner comparison: B1–B4, the IDE runs and the grader;
+  - the per-profile model `[?]` of phase 7, which stays out of v1.2.0.
+
 ## Setup
 
 - **Engine and format given.** `advengine/` loads scenes from Markdown files and plays them.

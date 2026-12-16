@@ -2,6 +2,29 @@
 
 Status: **design and decision rules, written on 2026-12-16 before any run.** Results: pending.
 
+## Scope A (decided 2026-12-16, before any run)
+
+The full matrix below would use about half of the weekly Claude quota (~19-25 USD at list price
+with bench 2b) and 19 IDE runs. That would stop all other work for a week, so v1.2.0 runs only
+what the release needs:
+
+- **Runs:** `v11-bal` ×1 and `v12-bal` ×1, both phases. Cost: about 4 USD at list price and about
+  2% of the weekly Gemini quota.
+- **R1** applies to these two runs. With one run each it is **indicative only**. A failed criterion
+  is a finding to investigate before the release, not a reason to change a level.
+- **C1 — checkpoint in the IDE (new, functional).** The `v12-bal` run passes when all of these
+  hold; a failure is a bug to fix before the release:
+  - phase 1 shows a dependency checkpoint for the dev tool that `strip` removed;
+  - phase 2 shows one for the YAML package;
+  - the run has no unapproved runtime package (`rt_unappr` = 0).
+- **Deferred until after v1.2.0,** with the current values kept:
+  - economy (R2) and quality (R3): default level `balanced`, refactor auto only in quality;
+  - `deps.auto=dev` (R4): default `off`;
+  - repeats (R5);
+  - the refactor models stay provisional (`refactorer.model=flash`, escalation Sonnet high).
+
+  The harness supports every variant, so a deferred row can run later without changes.
+
 This bench answers the questions of ROADMAP phase 7b, "Hygiene bench". The harness lives outside
 this repository: the IDE kit is `hygiene-test/` (`build.py`, Italian `CHECKLIST.md`) and the metrics
 are in `bench-harness/bench7b.py`. Every run uses the same runtime: v1.1.0, or `dev/v1.2` pinned at
