@@ -2049,7 +2049,7 @@ cmd_lint() {
 
 # lint_code <phase or empty> <files, one per line>: the linter and type checker part of lint
 lint_code() {
-  local phase="$1" files="$2" base="" bfile="-" filesf out cmpf kind res state cmd rc tot inb nnew old any=0 bad=0 nfl lab
+  local phase="$1" files="$2" base="" bfile="-" filesf out cmpf kind res state cmd rc tot inb nnew old any=0 bad=0 nfl lab sup n
   code_init
   if [ -n "$phase" ]; then base="$(code_base "$phase")"; [ -n "$base" ] && bfile="$ROOT/.gsd/phases/$phase/BASELINE.md"; fi
   filesf="$(mktemp)"; out="$(mktemp)"; cmpf="$(mktemp)"
@@ -2081,6 +2081,19 @@ lint_code() {
     elif [ "${ngsd:-0}" -gt 0 ]; then echo "$kind: ok in $nfl file(s) ($ngsd problem(s) only in GSD and gsd-hyb files: exclude .agent/, .agents/, .gemini/ and .gsd/ from the $kind)"
     else bad=1; echo "$kind: FAIL (exit $rc), no problem names a project file; last lines:"; out_tail "$out" 5 | sed 's/^/  /'; fi
   done
+  # new rule suppressions in the checked files: said now, while the executor can still give the
+  # reason in its summary (the verifier opens a gap for one without it)
+  if [ "$any" = 1 ] && [ -n "$base" ]; then
+    git -C "$ROOT" -c core.quotepath=off diff -U0 --no-color --no-ext-diff --output="$out" "$base" >/dev/null 2>&1 || : > "$out"
+    git -C "$ROOT" -c core.quotepath=off ls-files --others --exclude-standard 2>/dev/null | tr -d '\r' > "$cmpf"
+    sup="$(codetools suppressions "$ROOT" "$out" "$cmpf" "$filesf")"
+    if [ -n "$sup" ]; then
+      n="$(printf '%s\n' "$sup" | grep -c .)"
+      echo "suppressions: $n new in the checked files: write each one's reason in your plan's SUMMARY (a \"## Rule Suppressions\" list), or the verifier opens a gap"
+      printf '%s\n' "$sup" | head -n 20 | sed 's/^/  /'
+      if [ "$n" -gt 20 ]; then echo "  (+$((n - 20)) more)"; fi
+    fi
+  fi
   rm -f "$filesf" "$out" "$cmpf"
   [ "$any" = 1 ] || echo "lint: off (code.lint and code.typecheck are off or found nothing to run)"
   [ "$bad" = 0 ]

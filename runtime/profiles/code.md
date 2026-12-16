@@ -87,8 +87,10 @@ explicit so that every role applies the same one.
   `bash .agents/gsd-hyb/gsd-hyb.sh lint --phase <N> <files>` (PowerShell:
   `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/gsd-hyb/gsd-hyb.ps1 lint --phase <N> <files>`).
   Fix every problem it lists; `lint: off` means the project has no linter to run.
-- Never silence a rule (`noqa`, `eslint-disable`, `@ts-ignore`, ...) to make a check pass. If a
-  rule is wrong for one line, silence that line only and give the reason in the summary.
+- Never silence a rule (`noqa`, `type: ignore`, `eslint-disable`, `@ts-ignore`, ...) to make a
+  check pass. If a rule is wrong for one line, silence that line only and give the reason in the
+  summary. When `lint` prints `suppressions:`, write each listed line's reason in your plan's
+  SUMMARY under `## Rule Suppressions`, or remove the suppression by fixing its cause.
 
 ## verifier
 

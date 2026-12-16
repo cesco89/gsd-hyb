@@ -25,9 +25,10 @@ Standard library only.
       The problems of the output in the listed files (- = every file) that are not in the section
       of the baseline (counted per key). First line "#compare <total> <in files> <new> <old> <gsd>"
       then one line per new problem.
-  codetools.py suppressions <root> <diff file> <untracked list file>
+  codetools.py suppressions <root> <diff file> <untracked list file> [<files file>]
       Lines added in the diff (git diff -U0), or present in the untracked files, that silence a
-      linter or type checker rule: "<file>:<line>: <text>".
+      linter or type checker rule: "<file>:<line>: <text>". With a files file (- = every file),
+      only the listed files.
   codetools.py format-files <command> <files file>
       The listed files the formatter accepts (by extension, for the formatters it knows).
   codetools.py envlink <root> <worktrees root>
@@ -513,7 +514,8 @@ SUPP = re.compile(r"noqa|type:\s*ignore|eslint-disable|@ts-ignore|@ts-expect-err
                   r"pylint:\s*disable|nolint|#\[allow\(|NOSONAR|istanbul ignore|pragma: no cover", re.I)
 
 
-def suppressions(root, diff_path, untracked_path):
+def suppressions(root, diff_path, untracked_path, files_path="-"):
+    only = read_list(files_path)
     out = []
     cur, n = "", 0
     with open(diff_path, encoding="utf-8", errors="replace") as f:
@@ -521,7 +523,7 @@ def suppressions(root, diff_path, untracked_path):
             if line.startswith("+++ "):
                 p = line[4:].strip()
                 cur = p[2:] if p.startswith("b/") else ""
-                if cur.startswith(SKIP_DIRS):
+                if cur.startswith(SKIP_DIRS) or (only is not None and cur not in only):
                     cur = ""
             elif line.startswith("@@"):
                 m = re.search(r"\+(\d+)", line)
@@ -531,7 +533,7 @@ def suppressions(root, diff_path, untracked_path):
                     out.append("%s:%d: %s" % (cur, n, line[1:].strip()))
                 n += 1
     for r in sorted(read_list(untracked_path) or ()):
-        if r.startswith(SKIP_DIRS):
+        if r.startswith(SKIP_DIRS) or (only is not None and r not in only):
             continue
         t = read(root, r)
         if t is None or "\0" in t:
@@ -646,8 +648,8 @@ def main(a):
         gsd_scope(a[1], a[2])
     elif len(a) == 6 and a[0] == "compare":
         compare(a[1], a[2], a[3], a[4], a[5])
-    elif len(a) == 4 and a[0] == "suppressions":
-        suppressions(a[1], a[2], a[3])
+    elif len(a) in (4, 5) and a[0] == "suppressions":
+        suppressions(*a[1:])
     elif len(a) == 3 and a[0] == "format-files":
         format_files(a[1], a[2])
     elif len(a) == 3 and a[0] == "envlink":

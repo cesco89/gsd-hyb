@@ -84,7 +84,9 @@ allowed values, how missing values are handled.
 - Before each task commit, lint the files you changed:
   `bash .agents/gsd-hyb/gsd-hyb.sh lint --phase <N> <files>` (PowerShell:
   `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/gsd-hyb/gsd-hyb.ps1 lint --phase <N> <files>`).
-  Fix every problem it lists; never silence a rule without giving the reason in the summary.
+  Fix every problem it lists; never silence a rule (`noqa`, `type: ignore`, ...) without giving
+  the reason in the summary. When `lint` prints `suppressions:`, write each listed line's reason
+  in your plan's SUMMARY under `## Rule Suppressions`, or remove the suppression by fixing its cause.
 
 ## verifier
 

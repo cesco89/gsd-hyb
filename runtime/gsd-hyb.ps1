@@ -2574,6 +2574,20 @@ function Invoke-LintCode($conf, [string]$phase, $given) {
             foreach ($x in (Get-OutTail $res.out 5)) { Write-Host "  $x" }
         }
     }
+    # new rule suppressions in the checked files: said now, while the executor can still give the
+    # reason in its summary (the verifier opens a gap for one without it)
+    if ($any -and $base -ne "") {
+        $df = New-TempFile ""
+        Get-GitLines $Root @("diff", "-U0", "--no-color", "--no-ext-diff", "--output=$df", $base) | Out-Null
+        $unf = New-TempFile (Join-Lines @(Get-GitLines $Root @("ls-files", "--others", "--exclude-standard")))
+        $sup = @(Invoke-CodeTool @("suppressions", $Root, $df, $unf, $filesf))
+        Remove-Item -Force -LiteralPath $df, $unf -ErrorAction SilentlyContinue
+        if ($sup.Count -gt 0) {
+            Write-Host "suppressions: $($sup.Count) new in the checked files: write each one's reason in your plan's SUMMARY (a `"## Rule Suppressions`" list), or the verifier opens a gap"
+            foreach ($x in @($sup | Select-Object -First 20)) { Write-Host "  $x" }
+            if ($sup.Count -gt 20) { Write-Host "  (+$($sup.Count - 20) more)" }
+        }
+    }
     Remove-Item -Force -LiteralPath $filesf -ErrorAction SilentlyContinue
     if (-not $any) { Write-Host "lint: off (code.lint and code.typecheck are off or found nothing to run)" }
     return (-not $bad)

@@ -135,6 +135,11 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   (`approved: approve-pyyaml`) and reported it as undeclared. In a checkpoint answer, a label
   made of a verb (`approve`, `add`, `use`, `install`, `keep`, `allow`, `accept`, `choose`), a
   dash and a name also approves that name.
+- A new rule suppression (`# type: ignore`, `noqa`, ...) without its reason in the plan's summary
+  was found only by the verifier, and its fix cost a whole gap round. `lint --phase N`, which the
+  executor runs before each commit, now lists the new suppressions in the checked files and asks
+  for their reasons in the SUMMARY (`## Rule Suppressions`). The list is information only: the
+  exit code does not change. The `code` and `data` profiles say the same to the executor.
 
 ## [1.1.0] - 2026-12-13
 
