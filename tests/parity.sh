@@ -11,8 +11,8 @@
 # Needs git, bash and PowerShell (powershell.exe on Windows, pwsh elsewhere).
 # Each step runs the same command in two copies of the same project, one per script, then compares
 # exit code, output (timestamps normalized) and every file of the project (timestamps in paths
-# normalized). Not covered: detect, install (network), sync, cleanup (Antigravity worktrees) and
-# claude-run (model calls). Fixed clock, commit dates and Gemini quota readings keep logs and
+# normalized). install clones a local copy of GSD. Not covered: detect, sync and cleanup with
+# Antigravity worktrees, and claude-run (model calls). Fixed clock, commit dates and Gemini quota readings keep logs and
 # hashes identical between the two copies. Registry answers come from a file (no network).
 
 set -u
@@ -1198,6 +1198,27 @@ for d in "$P_PS" "$P_SH"; do printf '| Contract | Files | Check |\n|---|---|---|
 step "precheck contract table without rows" precheck --phase 1
 for d in "$P_PS" "$P_SH"; do rm -f "$d/CONTRACTS.md"; sed -i 's|<files>story/scenes/cove.md</files>|<files>story/scenes/cove.md, CONTRACTS.md</files>|' "$d/.gsd/phases/1/1-PLAN.md"; done
 step "plan-check (a plan writes CONTRACTS.md)" plan-check --phase 1
+
+# ---------------------------------------------------------------- scenario 14: install and first commit
+echo; echo "scenario 14: install (from a local clone of GSD)"
+make_project "$WORK/up14"
+if command -v cygpath >/dev/null 2>&1; then GSD_HYB_UPSTREAM="file:///$(cygpath -m "$WORK/up14")"; else GSD_HYB_UPSTREAM="file://$WORK/up14"; fi
+export GSD_HYB_UPSTREAM
+P_PS="$WORK/ps14/proj"; P_SH="$WORK/sh14/proj"
+for d in "$P_PS" "$P_SH"; do mkdir -p "$d"; (cd "$d" && git init -q); done
+step "install bad mode" install --mode all
+step "install" install
+step "install again (refused)" install
+for d in "$P_PS" "$P_SH"; do
+  mkdir -p "$d/.gsd-hyb/upstream-tmp"; printf 'left\n' > "$d/.gsd-hyb/upstream-tmp/old.txt"
+  rm -f "$d/.agent/workflows/plan.md"; printf 'mine\n' > "$d/PROJECT_RULES.md"
+done
+step "install --mode missing (an old clone is in the way)" install --mode missing
+step "install --mode overwrite" install --mode overwrite
+for d in "$P_PS" "$P_SH"; do (cd "$d" && git add -A && gitc commit -qm "chore: install GSD"); done
+if [ -z "$(git -C "$P_PS" ls-files .gsd-hyb)$(git -C "$P_SH" ls-files .gsd-hyb)" ]; then PASS=$((PASS + 1)); echo "ok    git add -A leaves .gsd-hyb out"
+else FAIL=$((FAIL + 1)); echo "FAIL  .gsd-hyb was committed"; fi
+unset GSD_HYB_UPSTREAM
 
 echo
 echo "passed: $PASS  failed: $FAIL"

@@ -38,7 +38,7 @@ ROOT="$(pwd)"
 HYB_DIR="$ROOT/.agents/gsd-hyb"
 CONF="$HYB_DIR/config"
 STATE_DIR="$ROOT/.gsd-hyb"
-UPSTREAM="https://github.com/toonight/get-shit-done-for-antigravity.git"
+UPSTREAM="${GSD_HYB_UPSTREAM:-https://github.com/toonight/get-shit-done-for-antigravity.git}"   # the variable is for tests
 UPSTREAM_RAW="https://raw.githubusercontent.com/toonight/get-shit-done-for-antigravity/main"
 ROLES="researcher planner executor verifier debugger escalation"
 CODE_ROLES=" executor debugger escalation refactorer "
@@ -3110,6 +3110,17 @@ for g in d["command"]["data"]["groups"]:
   else echo "hyb.config: absent"; fi
 }
 
+# rm_tree <dir>: remove it, trying again for a few seconds: on Windows another program (the IDE, an
+# antivirus) can hold a file of a fresh clone open. Returns 1 when something is left.
+rm_tree() {
+  local i
+  for i in 1 2 3 4 5; do
+    rm -rf "$1" 2>/dev/null; [ -e "$1" ] || return 0
+    [ "$i" = 5 ] || sleep 1
+  done
+  return 1
+}
+
 cmd_install() {
   local mode tmp item f rel existing="" n=0 saved=0 ver ts ibk
   mode="$(opt mode "$@")"; mode="${mode:-fresh}"
@@ -3117,10 +3128,13 @@ cmd_install() {
   for item in .agent .agents .gemini .gsd adapters docs scripts PROJECT_RULES.md GSD-STYLE.md model_capabilities.yaml; do
     [ -e "$ROOT/$item" ] && existing="$existing $item"
   done
-  [ "$mode" = fresh ] && [ -n "$existing" ] && fail "already present:$existing. Use --mode missing or --mode overwrite."
-  tmp="$STATE_DIR/upstream-tmp"; rm -rf "$tmp"; mkdir -p "$STATE_DIR"
+  [ "$mode" = fresh ] && [ -n "$existing" ] && fail "already present: $(commas "${existing# }"). Use --mode missing or --mode overwrite."
+  ts="$(date +%Y%m%d-%H%M%S)"
+  # the folder ignores itself: "git add -A" before the first apply must not pick up the clone or the backups
+  mkdir -p "$STATE_DIR"; printf '*\n' > "$STATE_DIR/.gitignore"
+  tmp="$STATE_DIR/upstream-tmp"; rm_tree "$tmp" || tmp="$tmp-$ts"
   git clone --depth 1 --quiet "$UPSTREAM" "$tmp" || fail "git clone failed"
-  ts="$(date +%Y%m%d-%H%M%S)"; ibk="$STATE_DIR/install-backup-$ts"
+  ibk="$STATE_DIR/install-backup-$ts"
   # gsd-hyb backups describe the old GSD files: retire them so restore cannot bring old files back
   if [ "$mode" = overwrite ] && [ -d "$STATE_DIR/backups" ]; then mv "$STATE_DIR/backups" "$STATE_DIR/backups-before-install-$ts"; fi
   for item in .agent .agents .gemini .gsd adapters docs scripts PROJECT_RULES.md GSD-STYLE.md model_capabilities.yaml; do
@@ -3138,7 +3152,7 @@ $(cd "$tmp" && find "$item" -type f)
 EOF
   done
   ver="$(tr -d '\r\n' < "$tmp/VERSION")"; mkdir -p "$HYB_DIR"; printf '%s\n' "$ver" > "$HYB_DIR/gsd-version"
-  rm -rf "$tmp"
+  rm_tree "$tmp" || echo "WARNING: could not remove .gsd-hyb/${tmp##*/} (another program holds a file in it): git ignores it, delete it later"
   echo "GSD $ver installed ($mode): $n file(s) copied."
   [ "$saved" -gt 0 ] && echo "previous versions of $saved overwritten file(s) saved in .gsd-hyb/install-backup-$ts/"
   [ "$mode" != fresh ] && echo "existing .gsd/ files were kept. Run apply to re-patch the new GSD files."

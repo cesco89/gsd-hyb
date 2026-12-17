@@ -44,6 +44,7 @@ $HybDir = Join-Path $Root ".agents/gsd-hyb"
 $ConfPath = Join-Path $HybDir "config"
 $StateDir = Join-Path $Root ".gsd-hyb"
 $Upstream = "https://github.com/toonight/get-shit-done-for-antigravity.git"
+if ($env:GSD_HYB_UPSTREAM) { $Upstream = $env:GSD_HYB_UPSTREAM }   # for tests
 $UpstreamRaw = "https://raw.githubusercontent.com/toonight/get-shit-done-for-antigravity/main"
 $Roles = @("researcher", "planner", "executor", "verifier", "debugger", "escalation")
 # optional role on either engine, off unless its key enables it (refactor=manual|auto)
@@ -702,6 +703,17 @@ function Invoke-Detect {
     } else { Write-Host "hyb.config: absent" }
 }
 
+# remove a folder, trying again for a few seconds: on Windows another program (the IDE, an antivirus)
+# can hold a file of a fresh clone open. Returns $false when something is left.
+function Remove-Tree([string]$path) {
+    for ($i = 1; $i -le 5; $i++) {
+        if (Test-Path -LiteralPath $path) { try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop } catch { } }
+        if (-not (Test-Path -LiteralPath $path)) { return $true }
+        if ($i -lt 5) { Start-Sleep -Seconds 1 }
+    }
+    return $false
+}
+
 function Invoke-Install {
     $o = Get-Opts $Rest
     $mode = "fresh"; if ($o.ContainsKey("mode")) { $mode = $o["mode"] }
@@ -710,13 +722,15 @@ function Invoke-Install {
     $files = @("PROJECT_RULES.md", "GSD-STYLE.md", "model_capabilities.yaml")
     $existing = @($dirs + $files | Where-Object { Test-Path (Join-Path $Root $_) })
     if ($mode -eq "fresh" -and $existing.Count -gt 0) { Fail "already present: $($existing -join ', '). Use --mode missing or --mode overwrite." }
-    $tmp = Join-Path $StateDir "upstream-tmp"
-    if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+    $ts = Get-Date -Format "yyyyMMdd-HHmmss"
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
+    # the folder ignores itself: "git add -A" before the first apply must not pick up the clone or the backups
+    Write-Text (Join-Path $StateDir ".gitignore") "*`n"
+    $tmp = Join-Path $StateDir "upstream-tmp"
+    if (-not (Remove-Tree $tmp)) { $tmp = "$tmp-$ts" }
     git clone --depth 1 --quiet $Upstream $tmp
     if ($LASTEXITCODE -ne 0) { Fail "git clone failed" }
     $copied = 0; $saved = 0
-    $ts = Get-Date -Format "yyyyMMdd-HHmmss"
     $ibk = Join-Path $StateDir "install-backup-$ts"
     if ($mode -eq "overwrite") {
         # gsd-hyb backups describe the old GSD files: retire them so restore cannot bring old files back
@@ -752,7 +766,7 @@ function Invoke-Install {
     }
     $ver = (Read-Text (Join-Path $tmp "VERSION")).Trim()
     Write-Text (Join-Path $HybDir "gsd-version") "$ver`n"
-    Remove-Item -Recurse -Force $tmp
+    if (-not (Remove-Tree $tmp)) { Write-Host "WARNING: could not remove .gsd-hyb/$(Split-Path -Leaf $tmp) (another program holds a file in it): git ignores it, delete it later" }
     Write-Host "GSD $ver installed ($mode): $copied file(s) copied."
     if ($saved -gt 0) { Write-Host "previous versions of $saved overwritten file(s) saved in .gsd-hyb/install-backup-$ts/" }
     if ($mode -ne "fresh") { Write-Host "existing .gsd/ files were kept. Run apply to re-patch the new GSD files." }
