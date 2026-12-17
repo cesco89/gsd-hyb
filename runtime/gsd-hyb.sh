@@ -862,7 +862,7 @@ EOF
     'BEGIN { printf "gsd-hyb cleanup: %s %d subagent worktree(s), %.1f MB freed; %d kept.\n", v, r, k / 1048576, nk }'
   [ -n "$kept" ] && printf '%s\n' "$kept" | sed '/^$/d'
   [ $dry -eq 0 ] && [ -f "$CONF" ] && [ -f "$ROOT/.gsd/ROADMAP.md" ] && handoff_write
-  [ $dry -eq 0 ] && [ -f "$CONF" ] && ref_offer
+  [ $dry -eq 0 ] && [ -f "$CONF" ] && { roles_offer; ref_offer; }
   return 0
 }
 
@@ -1623,6 +1623,8 @@ EOF
   precheck_deps "$phase"
   precheck_reuse "$phase"
   precheck_checkpoints "$phase"
+  local rnote; rnote="$(roles_note "$phase")"
+  [ -z "$rnote" ] || printf '## Optional roles\n\n%s: there is no evidence from them, say so in the verification.\n\n' "$rnote" >> "$body"
   # --- project checks, then the phase's acceptance checks (written by the acceptance role)
   run_scripts() {  # run_scripts <dir relative to the root>: run its .sh, .py and .ps1 scripts; sets n
     local rdir="$1"
@@ -1677,6 +1679,8 @@ cmd_precheck() {
   [ -d "$ROOT/.gsd/phases/$phase" ] || fail "phase directory not found: .gsd/phases/$phase"
   usage_snapshot "$phase" precheck > /dev/null
   precheck_run "$phase" "$to"
+  local rnote; rnote="$(roles_note "$phase")"
+  [ -z "$rnote" ] || echo "$rnote: there is no evidence from them, say so in the verification"
 }
 
 # ---- plan-check: zero-token checks of a phase's plans before /execute
@@ -2272,14 +2276,16 @@ EOF
 # checkpoint --phase N [--plan <n> --answer "<text>"]: list the phase's stopped plans, or record
 # the user's answer to one of them
 # wave_next <phase>: at the end of a wave, one line with the next wave that has plans without a
-# SUMMARY (the chat follows printed lines better than the workflow text). Nothing while a checkpoint
-# is unresolved (cp_note says what to do) or when every plan is done.
+# SUMMARY (the chat follows printed lines better than the workflow text); after the last wave, the
+# steps that lead to the verification. Nothing while a checkpoint is unresolved (cp_note says what to
+# do) or when the phase is verified.
 wave_next() {
-  local f w min="" ids="" d="$ROOT/.gsd/phases/$1" s=""
+  local f w min="" ids="" d="$ROOT/.gsd/phases/$1" s="" np=0 left=0
   [ -z "$(cp_note "$1")" ] || return 0
   while IFS= read -r f; do
-    [ -n "$f" ] && [ ! -f "$d/${f%-PLAN.md}-SUMMARY.md" ] || continue
-    w="$(front_value "$d/$f" wave)"
+    [ -n "$f" ] || continue
+    np=$((np + 1)); [ -f "$d/${f%-PLAN.md}-SUMMARY.md" ] && continue
+    left=$((left + 1)); w="$(front_value "$d/$f" wave)"
     printf '%s' "$w" | grep -Eq '^[0-9]{1,6}$' || continue
     w=$((10#$w))
     if [ -z "$min" ] || [ "$w" -lt "$min" ]; then min="$w"; ids="${f%-PLAN.md}"; s=""
@@ -2287,8 +2293,57 @@ wave_next() {
   done <<EOF
 $(phase_files "$1" '-PLAN\.md$')
 EOF
-  [ -z "$min" ] || echo "next: wave $min (plan$s $ids); when its summaries exist, run lint-artifacts --phase $1 again"
+  if [ -n "$min" ]; then echo "next: wave $min (plan$s $ids); when its summaries exist, run lint-artifacts --phase $1 again"
+  elif [ $np -gt 0 ] && [ $left -eq 0 ]; then verify_next "$1"; fi
   return 0
+}
+# roles_todo <phase> [again]: the enabled optional roles (acceptance, reviewer) without their file in
+# the phase, space-separated. "again": also those whose file is older than VERIFICATION.md (a gap
+# closure came after it). A reviewer with no plan of its profiles has nothing to do.
+roles_todo() {
+  local r f p want hit out="" d="$ROOT/.gsd/phases/$1" v="$ROOT/.gsd/phases/$1/VERIFICATION.md"
+  for r in $EXTRA_ROLES; do
+    role_enabled "$r" || continue
+    if [ "$r" = reviewer ] && [ "$(get_c reviewer)" != all ]; then
+      want="$(get_c reviewer | tr ',' ' ')"; hit=""
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        p="$(front_value "$d/$f" profile)"; in_list "${p:-$(prof_default)}" "$want" && hit=1
+      done <<EOF
+$(phase_files "$1" '-PLAN\.md$')
+EOF
+      [ -n "$hit" ] || continue
+    fi
+    if [ "$r" = acceptance ]; then f="$d/ACCEPTANCE.md"; else f="$d/REVIEW.md"; fi
+    if [ -f "$f" ] && { [ "${2:-}" != again ] || [ ! -f "$v" ] || [ "$f" -nt "$v" ]; }; then continue; fi
+    out="${out:+$out }$r"
+  done
+  printf '%s' "$out"
+}
+# verify_next <phase>: the line after the last wave, until the phase is verified
+verify_next() {
+  local r s=""
+  [ "$(front_value "$ROOT/.gsd/phases/$1/VERIFICATION.md" status)" = passed ] && return 0
+  for r in $(roles_todo "$1" again); do s="${s}claude-run --role $r --phase $1, then "; done
+  if [ "$(role_engine verifier)" = claude ]; then s="${s}claude-run --role verifier --phase $1"
+  else s="${s}launch gsd-verifier for phase $1"; fi
+  echo "next: every plan of phase $1 is done but the phase is not verified: in this same turn, without stopping, $s (step 7 of .agent/workflows/execute.md)"
+}
+# roles_note <phase>: names the enabled optional roles that did not run; nothing when none
+roles_note() {
+  local t; t="$(roles_todo "$1")"
+  [ -z "$t" ] || printf 'roles: %s on in the config but not run for phase %s' "$(commas "$t")" "$1"
+}
+# roles_offer: at phase close, roles_note for the last phase with a VERIFICATION.md, and what to do
+roles_offer() {
+  local ph last="" t r s=""
+  while IFS= read -r ph; do [ -n "$ph" ] && [ -f "$ROOT/.gsd/phases/$ph/VERIFICATION.md" ] && last="$ph"; done <<EOF
+$(phases)
+EOF
+  [ -n "$last" ] || return 0
+  t="$(roles_note "$last")"; [ -n "$t" ] || return 0
+  for r in $(roles_todo "$last"); do s="${s}claude-run --role $r --phase $last, then "; done
+  echo "$t: ask the user whether to run them now (${s}/verify $last)"
 }
 
 cmd_checkpoint() {
@@ -2660,8 +2715,8 @@ EOF
   n="$(refactortools count "$ROOT" "$last")"
   [ "${n:-0}" -gt 0 ] || return 0
   if [ "$r" = auto ]; then
-    echo "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md) and refactor=auto: follow .agent/workflows/refactor.md for phase $last now, before anything else"
-  else echo "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md): ask the user whether to run /refactor $last now"; fi
+    echo "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md) and refactor=auto: before anything else, run the command refactor --phase $last now and do what its next: line says; never launch the refactorer without it"
+  else echo "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md): ask the user whether to run /refactor $last now; on yes, start with the command refactor --phase $last"; fi
 }
 
 # refactor --phase N [--force] | refactor --phase N --gate [--status <word>]

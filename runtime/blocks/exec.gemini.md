@@ -10,6 +10,11 @@
 > `*-PLAN.md` has no matching `*-SUMMARY.md`, launch the next one in the same turn. Stop only on
 > `checkpoint` or `blocked`, as below.
 >
+> **No worktrees.** When a launch in a worktree fails ("VCS type Unknown", "refusing to branch"),
+> Antigravity does not see the git repository (e.g. `git init` ran after the folder was opened).
+> Tell the user once to close and reopen the folder, and from then on run the plans of every wave
+> **one at a time, in the project** (workspace mode `inherit`): never two executors in one folder.
+>
 > **Checkpoints (`checkpoint` or `blocked`).** Do not stop the other plans of the wave: let the
 > running subagents finish. Then run `{{PS}} checkpoint --phase {N}` (Bash: `{{SH}} checkpoint
 > --phase {N}`) and follow it: show each open checkpoint file to the user, record each answer in

@@ -1239,7 +1239,10 @@ function Invoke-Cleanup {
     Write-Host (Format-Inv "gsd-hyb cleanup: {0} {1} subagent worktree(s), {2:0.0} MB freed; {3} kept." $verb $removed ($freed / 1MB) $kept.Count)
     foreach ($k in $kept) { Write-Host "  kept $k" }
     if (-not $dry -and (Test-Path $ConfPath) -and (Test-Path -LiteralPath (Join-Path $Root ".gsd/ROADMAP.md"))) { Write-Host (Write-Handoff (Read-Conf $ConfPath)) }
-    if (-not $dry -and (Test-Path $ConfPath)) { $x = Get-RefOffer (Read-Conf $ConfPath); if ($x) { Write-Host $x } }
+    if (-not $dry -and (Test-Path $ConfPath)) {
+        $cc = Read-Conf $ConfPath
+        foreach ($x in @((Get-RolesOffer $cc), (Get-RefOffer $cc))) { if ($x) { Write-Host $x } }
+    }
 }
 
 # ------------------------------------------------------------------ claude-run
@@ -2154,6 +2157,10 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
         }
     }
 
+    # --- optional roles that are on and did not run
+    $rnote = Get-RolesNote $conf $phase
+    if ($rnote -ne "") { [void]$body.Append("## Optional roles$nl$nl${rnote}: there is no evidence from them, say so in the verification.$nl$nl") }
+
     # --- project checks, then the phase's acceptance checks (written by the acceptance role)
     foreach ($rdir in @(".gsd/checks", ".gsd/phases/$phase/checks")) {
     $cd = Join-Path $Root $rdir
@@ -2206,7 +2213,10 @@ function Invoke-Precheck {
     if (-not (Test-Path $ConfPath)) { Fail "no config" }
     if (-not (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$phase") -PathType Container)) { Fail "phase directory not found: .gsd/phases/$phase" }
     Add-UsageSnapshot $phase "precheck" | Out-Null
-    foreach ($l in (Invoke-PrecheckRun (Read-Conf $ConfPath) $phase ([int]$to))) { Write-Host $l }
+    $conf = Read-Conf $ConfPath
+    foreach ($l in (Invoke-PrecheckRun $conf $phase ([int]$to))) { Write-Host $l }
+    $rnote = Get-RolesNote $conf $phase
+    if ($rnote -ne "") { Write-Host "${rnote}: there is no evidence from them, say so in the verification" }
 }
 
 # ---- plan-check: zero-token checks of a phase's plans before /execute
@@ -2754,23 +2764,70 @@ function Get-CpNote([string]$phase) {
 # checkpoint --phase N [--plan <n> --answer "<text>"]: list the phase's stopped plans, or record
 # the user's answer to one of them
 # At the end of a wave, one line with the next wave that has plans without a SUMMARY (the chat
-# follows printed lines better than the workflow text). Nothing while a checkpoint is unresolved
-# (Get-CpNote says what to do) or when every plan is done.
+# follows printed lines better than the workflow text); after the last wave, the steps that lead to
+# the verification. Nothing while a checkpoint is unresolved (Get-CpNote says what to do) or when the
+# phase is verified.
 function Get-WaveNext([string]$phase) {
     if (@(Get-CpNote $phase).Count -gt 0) { return @() }
     $d = Join-Path $Root ".gsd/phases/$phase"
-    $min = -1; $ids = @()
+    $min = -1; $ids = @(); $np = 0; $left = 0
     foreach ($f in (Get-PhaseFiles $phase '-PLAN\.md$')) {
-        $id = $f -creplace '-PLAN\.md$', ''
+        $id = $f -creplace '-PLAN\.md$', ''; $np++
         if (Test-Path -LiteralPath (Join-Path $d "$id-SUMMARY.md") -PathType Leaf) { continue }
+        $left++
         $w = Get-FrontValue (Join-Path $d $f) "wave"
         if ($w -cnotmatch '^[0-9]{1,6}$') { continue }
         $w = [int]$w
         if ($min -lt 0 -or $w -lt $min) { $min = $w; $ids = @($id) } elseif ($w -eq $min) { $ids += $id }
     }
-    if ($min -lt 0) { return @() }
+    if ($min -lt 0) { if ($np -gt 0 -and $left -eq 0) { return @(Get-VerifyNext $phase) }; return @() }
     $s = ""; if ($ids.Count -gt 1) { $s = "s" }
     return @("next: wave $min (plan$s $($ids -join ', ')); when its summaries exist, run lint-artifacts --phase $phase again")
+}
+# the enabled optional roles (acceptance, reviewer) without their file in the phase. -Again: also
+# those whose file is older than VERIFICATION.md (a gap closure came after it). A reviewer with no
+# plan of its profiles has nothing to do.
+function Get-RolesTodo($conf, [string]$phase, [switch]$Again) {
+    $d = Join-Path $Root ".gsd/phases/$phase"; $vf = Join-Path $d "VERIFICATION.md"; $todo = @()
+    foreach ($r in $ExtraRoles) {
+        if (-not (Test-RoleEnabled $conf $r)) { continue }
+        if ($r -ceq "reviewer" -and (Get-C $conf "reviewer") -cne "all") {
+            $want = @((Get-C $conf "reviewer") -split ','); $hit = $false
+            foreach ($f in (Get-PhaseFiles $phase '-PLAN\.md$')) {
+                $p = Get-FrontValue (Join-Path $d $f) "profile"; if ($p -eq "") { $p = Get-ProfDefault $conf }
+                if ($want -ccontains $p) { $hit = $true }
+            }
+            if (-not $hit) { continue }
+        }
+        $rf = Join-Path $d $(if ($r -ceq "acceptance") { "ACCEPTANCE.md" } else { "REVIEW.md" })
+        if ((Test-Path -LiteralPath $rf -PathType Leaf) -and (-not $Again -or -not (Test-Path -LiteralPath $vf -PathType Leaf) -or
+            (Get-Item -LiteralPath $rf).LastWriteTimeUtc -gt (Get-Item -LiteralPath $vf).LastWriteTimeUtc)) { continue }
+        $todo += $r
+    }
+    return $todo
+}
+# the line after the last wave, until the phase is verified
+function Get-VerifyNext([string]$phase) {
+    if ((Get-FrontValue (Join-Path $Root ".gsd/phases/$phase/VERIFICATION.md") "status") -ceq "passed") { return @() }
+    $conf = Read-Conf $ConfPath; $s = ""
+    foreach ($r in @(Get-RolesTodo $conf $phase -Again)) { $s += "claude-run --role $r --phase $phase, then " }
+    if ((Get-RoleEngine $conf "verifier") -ceq "claude") { $s += "claude-run --role verifier --phase $phase" }
+    else { $s += "launch gsd-verifier for phase $phase" }
+    return @("next: every plan of phase $phase is done but the phase is not verified: in this same turn, without stopping, $s (step 7 of .agent/workflows/execute.md)")
+}
+# names the enabled optional roles that did not run; "" when none
+function Get-RolesNote($conf, [string]$phase) {
+    $t = @(Get-RolesTodo $conf $phase); if ($t.Count -eq 0) { return "" }
+    return "roles: $(Join-Commas $t) on in the config but not run for phase $phase"
+}
+# at phase close, Get-RolesNote for the last phase with a VERIFICATION.md, and what to do
+function Get-RolesOffer($conf) {
+    $last = ""
+    foreach ($ph in (Get-Phases)) { if (Test-Path -LiteralPath (Join-Path $Root ".gsd/phases/$ph/VERIFICATION.md") -PathType Leaf) { $last = $ph } }
+    if ($last -eq "") { return "" }
+    $t = Get-RolesNote $conf $last; if ($t -eq "") { return "" }
+    $s = ""; foreach ($r in @(Get-RolesTodo $conf $last)) { $s += "claude-run --role $r --phase $last, then " }
+    return "${t}: ask the user whether to run them now (${s}/verify $last)"
 }
 
 function Invoke-Checkpoint {
@@ -3110,9 +3167,9 @@ function Get-RefOffer($conf, [switch]$AutoOnly) {
     $n = @(Invoke-RefTool @("count", $Root, $last))[0]
     if ([int]$n -le 0) { return "" }
     if ($r -ceq "auto") {
-        return "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md) and refactor=auto: follow .agent/workflows/refactor.md for phase $last now, before anything else"
+        return "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md) and refactor=auto: before anything else, run the command refactor --phase $last now and do what its next: line says; never launch the refactorer without it"
     }
-    return "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md): ask the user whether to run /refactor $last now"
+    return "refactor: $n finding(s) in phase $last (PRECHECK.md, REVIEW.md): ask the user whether to run /refactor $last now; on yes, start with the command refactor --phase $last"
 }
 
 # refactor --phase N [--force] | refactor --phase N --gate [--status <word>]

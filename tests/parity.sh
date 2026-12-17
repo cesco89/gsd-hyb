@@ -766,7 +766,28 @@ step "lint-artifacts (next wave: one plan)" lint-artifacts --phase 1
 for d in "$P_PS" "$P_SH"; do cp "$d/.gsd/phases/1/1-SUMMARY.md" "$d/.gsd/phases/1/2-SUMMARY.md"; done
 step "lint-artifacts (next wave: two plans)" lint-artifacts --phase 1
 for d in "$P_PS" "$P_SH"; do (cd "$d/.gsd/phases/1" && rm -f 4-PLAN.md 10-PLAN.md); done
-step "lint-artifacts (every plan done: no next line)" lint-artifacts --phase 1
+step "lint-artifacts (every plan done: verify next)" lint-artifacts --phase 1
+# optional roles that are on and have not run: the next line, precheck and cleanup name them
+step "set acceptance and reviewer on" set acceptance=on reviewer=code
+step "lint-artifacts (roles, then the verifier)" lint-artifacts --phase 1
+step "precheck (roles that did not run)" precheck --phase 1 --timeout 20
+for d in "$P_PS" "$P_SH"; do
+  touch -d "2026-12-13 10:00:00" "$d/.gsd/phases/1/ACCEPTANCE.md"
+  printf -- '---\nphase: 1\nprofile: code\nstatus: gaps_found\n---\n' > "$d/.gsd/phases/1/VERIFICATION.md"; touch -d "2026-12-13 11:00:00" "$d/.gsd/phases/1/VERIFICATION.md"
+done
+step "cleanup (the reviewer did not run)" cleanup
+step "lint-artifacts (after a gap closure: both roles again)" lint-artifacts --phase 1
+for d in "$P_PS" "$P_SH"; do
+  for f in ACCEPTANCE REVIEW; do printf 'x\n' > "$d/.gsd/phases/1/$f.md"; touch -d "2026-12-13 12:00:00" "$d/.gsd/phases/1/$f.md"; done
+done
+step "set verifier on claude" set verifier.engine=claude verifier.model=claude-sonnet-5-5 verifier.effort=medium
+step "lint-artifacts (roles done: the claude verifier)" lint-artifacts --phase 1
+for d in "$P_PS" "$P_SH"; do (cd "$d/.gsd/phases/1" && rm -f ACCEPTANCE.md REVIEW.md && sed -i 's/gaps_found/passed/' VERIFICATION.md); done
+step "set reviewer=writing (no plan for it)" set reviewer=writing
+step "lint-artifacts (verified: no next line)" lint-artifacts --phase 1
+step "cleanup (acceptance did not run)" cleanup
+for d in "$P_PS" "$P_SH"; do rm -f "$d/.gsd/phases/1/VERIFICATION.md"; done
+step "set the roles off, verifier on gemini" set acceptance=off reviewer=off verifier.engine=gemini verifier.model=flash
 for d in "$P_PS" "$P_SH"; do (cd "$d/.gsd/phases/1" && rm -f 1-SUMMARY.md 2-SUMMARY.md && mv "$d/cp.keep" 2-CHECKPOINT.md); done
 for d in "$P_PS" "$P_SH"; do printf -- '---\nphase: 1\nplan: 2\nprofile: code\n---\n# Summary\n' > "$d/.gsd/phases/1/2-SUMMARY.md"; done
 step "checkpoint: resolved by the summary" checkpoint --phase 1
