@@ -167,6 +167,8 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
     print a `roles:` line when one of those roles is on and did not run.
   - The refactorer was launched without its script steps, so without a gate: the `refactor:` line of
     `sync` and `cleanup` now names the exact command to run first.
+  - `/refactor` refused to start when the tests had left caches that git does not ignore
+    (`__pycache__/`, `.pytest_cache/`, ...): it and its gate now skip them.
   - `precheck` ran the `rubric:` and `manual:` lines that follow a command in a `<verify>` (a `>` in
     one of them even created a file). From the first such line on, nothing is run: the lines are a
     MANUAL entry for the verifier. `plan-check` warns about commands placed after them.

@@ -1087,8 +1087,8 @@ C, level `balanced`, plus the artist, acceptance, reviewer and `refactor=auto`.
 - `/debug` fixed a bug that the project's 78 tests did not catch, in under 2 minutes.
 - The whole session, setup included, took 64 minutes and about 6% of the weekly Gemini quota.
 - In phase 2 the chat did not receive the workflow's text and skipped acceptance and the reviewer.
-  This and the other eight defects of the run are fixed in v1.2.0 (checked by the parity test; not
-  yet repeated in a full run).
+  This and the other eight defects of the run are fixed in v1.2.0: a second, one-phase run in the IDE
+  went through every step.
 
 This is one run on one small project, so the numbers are indicative. What was exercised, the
 defects found and the planned improvements are in [docs/LIVE-TEST-v1.2.md](docs/LIVE-TEST-v1.2.md).

@@ -2606,7 +2606,7 @@ ref_prep() {
   res="$(code_resolve test)"; state="${res%%	*}"; res="${res#*	}"; cmd="${res%%	*}"
   case "$state" in auto|set) ;; *) REF_ERR="no test suite to run (code.test: $state): no tests, no refactor; set code.test=<command>"; return 0 ;; esac
   dirty="$(git -C "$ROOT" -c core.quotepath=off status --porcelain 2>/dev/null | tr -d '\r' | cut -c4- \
-    | grep -Ev "$REF_GSD_RX" | head -n 1)"
+    | LC_ALL=C grep -Ev -e "$REF_GSD_RX" -e "$CACHE_RX" | head -n 1)"   # tools rebuild their caches: no one's work
   [ -z "$dirty" ] || { REF_ERR="uncommitted changes in the project (first: $dirty): commit or stash them first"; return 0; }
   mkdir -p "$STATE_DIR"; out="$(mktemp)"
   precheck_run "$phase" 300 > "$out"
@@ -2651,7 +2651,7 @@ ref_gate() {
   git -C "$ROOT" checkout -q HEAD -- . ':(exclude).gsd' ':(exclude).agents' ':(exclude).agent' ':(exclude).gemini' \
     ':(exclude)PROJECT_RULES.md' ':(exclude)GSD-STYLE.md' ':(exclude).gitignore' ':(exclude)model_capabilities.yaml' ':(exclude)VERSION' >/dev/null 2>&1
   git -C "$ROOT" -c core.quotepath=off ls-files --others --exclude-standard 2>/dev/null | tr -d '\r' \
-    | grep -Ev "$REF_GSD_RX" | LC_ALL=C sort > "$out"
+    | LC_ALL=C grep -Ev -e "$REF_GSD_RX" -e "$CACHE_RX" | LC_ALL=C sort > "$out"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     rm -f "$ROOT/$f"; printf 'removed\t%s\n' "$f" >> "$log"

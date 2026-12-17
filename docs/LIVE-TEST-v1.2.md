@@ -72,9 +72,7 @@ closure, escalation, the refactor gate, other languages than Python.
 
 **Status: all nine fixed** after this run, on `dev/v1.2`: 1, 6, 9 and the rule part of 4 in
 `6e10d1a`; 3 in `36f87a7`; 2 in `b0adaf7`; 5, 7, 8 and the setup part of 4 in `aacaed1`. The script parts are
-covered by the parity test (`install` too, in a new scenario). The parts that depend on the chat
-following its instructions (reading the workflow, links, language, reopening the folder) need a
-check in the IDE.
+covered by the parity test (`install` too, in a new scenario). See "Retest" at the end for the check in the IDE.
 
 1. **The chat works without the workflow when Antigravity does not attach it.**
    - For `/execute 1` the message carried the workflow's text (about 19,500 characters). For
@@ -127,6 +125,33 @@ check in the IDE.
 9. **Files named in the chat are not links** (reported by the user). In the five main chats, 25
    mentions were links and 48 were plain names. Fix: the always-on rule asks for a link.
 
+## Retest after the fixes (2026-12-17, evening)
+
+A second, smaller project in the IDE with the fixed candidate `8d8cb37`: one phase (code, writing),
+three plans in two waves, `acceptance=on reviewer=all refactor=auto`, commands typed as before.
+Phase 1 passed at the first attempt (6/6); Claude 1.43 USD at list price; 11 minutes from `/execute` to
+closure. Read from the chats' transcripts:
+
+| Defect | Outcome |
+|---|---|
+| 1, workflow not attached | Fixed: in all three commands the chat opened the workflow file first. After the last wave acceptance, reviewer and verifier ran in the same turn |
+| 2, `install` | No error; `.gsd-hyb/` was not committed |
+| 3, `rubric:` lines | Fixed: a `<verify>` with both kinds of lines gave one PASS and one MANUAL, no stray file |
+| 4, no worktrees | The setup asked to reopen the folder. The IDE's log shows no reopening, and the worktree launch failed; the chat said why and ran the plans one at a time. **Parallel worktrees were still not exercised** |
+| 5, setup commit | Fixed: `chore: gsd-hyb setup` |
+| 6, refactorer | Fixed: `refactor --phase 1`, refactorer, gate (green, 1 commit kept), report |
+| 7, `SKILL.md` | Fixed: the chat read the second part before the proposal; every question asked, right order |
+| 8, language | Fixed: Italian from the first sentence |
+| 9, links | 12 links. Left as plain text: the plan names after `/plan` and some names in the setup, where the rule does not exist yet |
+
+**New defect, fixed:** `refactor` refused to start because of untracked `__pycache__/` folders; the chat
+deleted them and went on. Caches are now skipped.
+
+Noted for the next version: the researcher ran (0.80 USD, over half of the phase's cost) although the
+user had asked for no research, because the request was lost between `/new-project` and `/plan`;
+`/new-project` takes GSD's own scripts for existing code and offers `/map`; the chat tried a `get`
+command that does not exist.
+
 ## Improvements for the next version
 
 1. `lint-artifacts` rejects `profile: code, design` in the VERIFICATION.md of a mixed phase.
@@ -143,6 +168,10 @@ check in the IDE.
    (`next --phase N`), so that the flow depends less on what the chat remembers.
 7. Tests for `install`, `sync` and `cleanup`, which the parity test does not cover.
 8. A run in another language, and one that reaches gap closure and the Claude escalation.
+9. Keep a "no research" request from `/new-project` (e.g. a line in ROADMAP.md that `/plan` honours).
+10. `/new-project` should not count GSD's and gsd-hyb's scripts as existing code.
+11. A `get <key>` command for the config.
+12. A run with parallel executors in worktrees on a repository made during the setup.
 
 ## Reproducing it
 

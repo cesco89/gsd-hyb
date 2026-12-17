@@ -3064,7 +3064,7 @@ function Invoke-RefPrep($conf, [string]$phase, [string]$att, [bool]$force) {
     Initialize-Code
     $t = Resolve-Code $conf "test"
     if (@("auto", "set") -cnotcontains $t.state) { $r.err = "no test suite to run (code.test: $($t.state)): no tests, no refactor; set code.test=<command>"; return $r }
-    $dirty = @(Get-GitLines $Root @("status", "--porcelain") | ForEach-Object { $_.TrimEnd("`r").Substring(3) } | Where-Object { $_ -cnotmatch $RefGsdRx })
+    $dirty = @(Get-GitLines $Root @("status", "--porcelain") | ForEach-Object { $_.TrimEnd("`r").Substring(3) } | Where-Object { $_ -cnotmatch $RefGsdRx -and $_ -cnotmatch $CacheRx })   # tools rebuild their caches: no one's work
     if ($dirty.Count -gt 0) { $r.err = "uncommitted changes in the project (first: $($dirty[0])): commit or stash them first"; return $r }
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
     $pc = Invoke-PrecheckRun $conf $phase 300
@@ -3115,7 +3115,7 @@ function Invoke-RefGate($conf, [string]$phase, [string]$ast) {
     Invoke-GitQuiet @("reset", "-q") | Out-Null
     Invoke-GitQuiet @("checkout", "-q", "HEAD", "--", ".", ":(exclude).gsd", ":(exclude).agents", ":(exclude).agent", ":(exclude).gemini",
         ":(exclude)PROJECT_RULES.md", ":(exclude)GSD-STYLE.md", ":(exclude).gitignore", ":(exclude)model_capabilities.yaml", ":(exclude)VERSION") | Out-Null
-    $un = @(Get-GitLines $Root @("ls-files", "--others", "--exclude-standard") | Where-Object { $_ -cnotmatch $RefGsdRx })
+    $un = @(Get-GitLines $Root @("ls-files", "--others", "--exclude-standard") | Where-Object { $_ -cnotmatch $RefGsdRx -and $_ -cnotmatch $CacheRx })
     foreach ($f in (Get-SortedUnique $un)) { Remove-Item -Force -LiteralPath (Join-Path $Root $f); $log.Add("removed`t$f") }
     if ((Invoke-GitQuiet @("merge-base", "--is-ancestor", $pre, "HEAD")) -ne 0) {
         $log.Add("refused`tthe base commit is no longer in the history of HEAD: check the commits by hand")

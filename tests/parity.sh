@@ -1086,7 +1086,9 @@ step "refactor with red tests (refused)" refactor --phase 1
 for d in "$P_PS" "$P_SH"; do
   printf 'def add(a, b):\n    return a + b\n' > "$d/src/calc.py"; (cd "$d" && git add -A && gitc commit -qm "fix(phase-1): green")
 done
+for d in "$P_PS" "$P_SH"; do mkdir -p "$d/tests/__pycache__"; printf 'x' > "$d/tests/__pycache__/a.pyc"; done   # a cache is not work in progress
 step "refactor (ready: input for the gemini refactorer)" refactor --phase 1
+for d in "$P_PS" "$P_SH"; do rm -rf "$d/tests/__pycache__"; done
 dry_step "claude-run refactorer refused (gemini engine)" claude-run --role refactorer --phase 1
 # the gemini refactorer: one good commit, one that breaks the tests, leftovers
 for d in "$P_PS" "$P_SH"; do
@@ -1095,8 +1097,10 @@ for d in "$P_PS" "$P_SH"; do
   printf 'def add(a, b):\n    """Add two numbers."""\n    return a + b  # BROKEN\n' > "$d/src/calc.py"
   (cd "$d" && git add -A && gitc commit -qm "refactor(phase-1): docstring")
   printf 'left over\n' > "$d/scratch.tmp"; printf '// wip\n' >> "$d/src/admin.ts"
+  mkdir -p "$d/tests/__pycache__"; printf 'x' > "$d/tests/__pycache__/a.pyc"
 done
 step "refactor --gate (one commit undone: partial, ask)" refactor --phase 1 --gate --status done
+for d in "$P_PS" "$P_SH"; do rm -rf "$d/tests/__pycache__"; done
 dry_step "claude-run refactorer escalation prompt (attempt 2)" claude-run --role refactorer --phase 1 --mode escalation
 # the escalation: a commit that edits a test file, and one after it
 for d in "$P_PS" "$P_SH"; do
