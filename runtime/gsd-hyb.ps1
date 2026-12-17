@@ -265,6 +265,7 @@ function Invoke-LintArtifacts {
     foreach ($l in @(Get-CpNote $phase)) { Write-Host $l }
     $r = Get-LintReport $conf $phase
     foreach ($l in $r.lines) { Write-Host $l }
+    foreach ($l in @(Get-WaveNext $phase)) { Write-Host $l }
     if ($r.problems -gt 0 -or -not $g.ok) { exit 1 }
 }
 
@@ -2718,6 +2719,10 @@ function Get-CpAnswerLine([string]$path) {
 }
 # how to resume a plan whose checkpoint is answered
 function Get-CpNext($conf, [string]$phase, [string]$id) {
+    return (Get-CpResume $conf $phase $id) + "; when it has its SUMMARY, run lint-artifacts --phase $phase"
+}
+
+function Get-CpResume($conf, [string]$phase, [string]$id) {
     if ((Get-FrontValue (Join-Path $Root ".gsd/phases/$phase/$id-PLAN.md") "agent") -ceq "artist") {
         return "resume plan $id alone, in the project (workspace mode inherit): invoke gsd-hyb-artist with its usual invocation plus the line ``continuation: .gsd/phases/$phase/$id-CHECKPOINT.md``"
     }
@@ -2748,6 +2753,26 @@ function Get-CpNote([string]$phase) {
 
 # checkpoint --phase N [--plan <n> --answer "<text>"]: list the phase's stopped plans, or record
 # the user's answer to one of them
+# At the end of a wave, one line with the next wave that has plans without a SUMMARY (the chat
+# follows printed lines better than the workflow text). Nothing while a checkpoint is unresolved
+# (Get-CpNote says what to do) or when every plan is done.
+function Get-WaveNext([string]$phase) {
+    if (@(Get-CpNote $phase).Count -gt 0) { return @() }
+    $d = Join-Path $Root ".gsd/phases/$phase"
+    $min = -1; $ids = @()
+    foreach ($f in (Get-PhaseFiles $phase '-PLAN\.md$')) {
+        $id = $f -creplace '-PLAN\.md$', ''
+        if (Test-Path -LiteralPath (Join-Path $d "$id-SUMMARY.md") -PathType Leaf) { continue }
+        $w = Get-FrontValue (Join-Path $d $f) "wave"
+        if ($w -cnotmatch '^[0-9]{1,6}$') { continue }
+        $w = [int]$w
+        if ($min -lt 0 -or $w -lt $min) { $min = $w; $ids = @($id) } elseif ($w -eq $min) { $ids += $id }
+    }
+    if ($min -lt 0) { return @() }
+    $s = ""; if ($ids.Count -gt 1) { $s = "s" }
+    return @("next: wave $min (plan$s $($ids -join ', ')); when its summaries exist, run lint-artifacts --phase $phase again")
+}
+
 function Invoke-Checkpoint {
     $u = "usage: checkpoint --phase <N> [--plan <n> --answer `"<the user's answer>`"]"
     $o = Get-Opts $Rest

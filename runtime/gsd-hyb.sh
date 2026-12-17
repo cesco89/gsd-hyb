@@ -1247,6 +1247,7 @@ cmd_lint_artifacts() {
   if reuse_phase_on "$phase"; then index_run "$phase"; fi
   cp_sync "$phase"; cp_refresh "$phase"; cp_note "$phase"
   lint_phase "$phase" || rc=1
+  wave_next "$phase"
   [ $rc -eq 0 ] || exit 1
 }
 
@@ -2235,6 +2236,10 @@ EOF
 cp_answer_line() { LC_ALL=C awk '{ sub(/\r$/, "") } f && /^## / { exit } f && NF { print; exit } $0 == "## Answer" { f = 1 }' "$1"; }
 # cp_next <phase> <id>: how to resume a plan whose checkpoint is answered
 cp_next() {
+  cp_resume "$1" "$2"
+  printf '; when it has its SUMMARY, run lint-artifacts --phase %s' "$1"
+}
+cp_resume() {
   if [ "$(front_value "$ROOT/.gsd/phases/$1/$2-PLAN.md" agent)" = artist ]; then
     printf 'resume plan %s alone, in the project (workspace mode inherit): invoke gsd-hyb-artist with its usual invocation plus the line `continuation: .gsd/phases/%s/%s-CHECKPOINT.md`' "$2" "$1" "$2"
   elif [ "$(get_c executor.engine)" = claude ]; then
@@ -2266,6 +2271,26 @@ EOF
 
 # checkpoint --phase N [--plan <n> --answer "<text>"]: list the phase's stopped plans, or record
 # the user's answer to one of them
+# wave_next <phase>: at the end of a wave, one line with the next wave that has plans without a
+# SUMMARY (the chat follows printed lines better than the workflow text). Nothing while a checkpoint
+# is unresolved (cp_note says what to do) or when every plan is done.
+wave_next() {
+  local f w min="" ids="" d="$ROOT/.gsd/phases/$1" s=""
+  [ -z "$(cp_note "$1")" ] || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ ! -f "$d/${f%-PLAN.md}-SUMMARY.md" ] || continue
+    w="$(front_value "$d/$f" wave)"
+    printf '%s' "$w" | grep -Eq '^[0-9]{1,6}$' || continue
+    w=$((10#$w))
+    if [ -z "$min" ] || [ "$w" -lt "$min" ]; then min="$w"; ids="${f%-PLAN.md}"; s=""
+    elif [ "$w" -eq "$min" ]; then ids="$ids, ${f%-PLAN.md}"; s=s; fi
+  done <<EOF
+$(phase_files "$1" '-PLAN\.md$')
+EOF
+  [ -z "$min" ] || echo "next: wave $min (plan$s $ids); when its summaries exist, run lint-artifacts --phase $1 again"
+  return 0
+}
+
 cmd_checkpoint() {
   local u='usage: checkpoint --phase <N> [--plan <n> --answer "<the user'"'"'s answer>"]' phase="" plan="" answer="" has_a=0 d f id st rel c br ty no=0 na=0 nr=0 lines="" tmp
   while [ $# -gt 0 ]; do

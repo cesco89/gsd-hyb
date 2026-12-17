@@ -139,6 +139,10 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   prompt) writes `CONTRACTS.md` in a wave-1 plan of a mixed phase.
 
 ### Fixed
+- The chat sometimes skipped `lint-artifacts` after a wave (7 waves of about 32 in the IDE runs), so
+  that wave's code was not formatted and the code index was not refreshed. `lint-artifacts` now
+  ends with a `next:` line (the next wave, its plans, and the command to run after it), and the
+  resume line of `checkpoint` names the same command.
 - Images have a new status in `ASSETS.md`, `ready`: the artist checked the image and found it good.
   `draft` now means only an image that still fails after the retries; before, good images stayed
   `draft` too, and the verifier reported them (bench t5). `approved` stays reserved to the user.

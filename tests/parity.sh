@@ -756,6 +756,18 @@ dry_step "claude-run executor continuation prompt" claude-run --role executor --
 dry_step "claude-run executor, plan without checkpoint" claude-run --role executor --phase 1 --plan .gsd/phases/1/1-PLAN.md
 step "precheck (checkpoint not resolved)" precheck --phase 1 --timeout 20
 step "lint-artifacts (checkpoint note)" lint-artifacts --phase 1
+# the next: line: no unresolved checkpoint, the lowest wave with plans left, the done ones skipped
+for d in "$P_PS" "$P_SH"; do
+  mv "$d/.gsd/phases/1/2-CHECKPOINT.md" "$d/cp.keep"
+  printf -- '---\nphase: 1\nplan: 1\nprofile: code\n---\n# Summary\n' > "$d/.gsd/phases/1/1-SUMMARY.md"
+  for n in 4 10; do printf -- '---\nphase: 1\nplan: %s\nwave: 08\nprofile: code\n---\n' "$n" > "$d/.gsd/phases/1/$n-PLAN.md"; done
+done
+step "lint-artifacts (next wave: one plan)" lint-artifacts --phase 1
+for d in "$P_PS" "$P_SH"; do cp "$d/.gsd/phases/1/1-SUMMARY.md" "$d/.gsd/phases/1/2-SUMMARY.md"; done
+step "lint-artifacts (next wave: two plans)" lint-artifacts --phase 1
+for d in "$P_PS" "$P_SH"; do (cd "$d/.gsd/phases/1" && rm -f 4-PLAN.md 10-PLAN.md); done
+step "lint-artifacts (every plan done: no next line)" lint-artifacts --phase 1
+for d in "$P_PS" "$P_SH"; do (cd "$d/.gsd/phases/1" && rm -f 1-SUMMARY.md 2-SUMMARY.md && mv "$d/cp.keep" 2-CHECKPOINT.md); done
 for d in "$P_PS" "$P_SH"; do printf -- '---\nphase: 1\nplan: 2\nprofile: code\n---\n# Summary\n' > "$d/.gsd/phases/1/2-SUMMARY.md"; done
 step "checkpoint: resolved by the summary" checkpoint --phase 1
 step "checkpoint answer refused (resolved)" checkpoint --phase 1 --plan 2 --answer "late"

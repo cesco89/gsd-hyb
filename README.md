@@ -1018,7 +1018,7 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `status` | Routing table |
 | `restore [--all \| --id <backup>]` | Undo an apply |
 | `sync` | Bring `.gsd/` artifacts back from subagent worktrees |
-| `lint-artifacts --phase N` | Check that the phase's plans and reports carry a valid `profile:` (run at the end of each wave and after each `claude-run`); at the end of a wave also the formatter and the dependency guard |
+| `lint-artifacts --phase N` | Check that the phase's plans and reports carry a valid `profile:` (run at the end of each wave and after each `claude-run`); at the end of a wave also the formatter and the dependency guard; a last `next:` line names the next wave to run |
 | `precheck --phase N [--timeout S]` | Run the phase's verify commands, profile checks and `.gsd/checks/` scripts; write `PRECHECK.md` |
 | `lint [--phase N] [file...]` | The project's linter and type checker on the files (default: the files changed since the phase's base, or since HEAD); with `--phase`, only problems new since the phase started, and packages added to a manifest without a plan's `deps:`; exit 1 on problems |
 | `tools` | The code tools: configured value and what `auto` detects |
