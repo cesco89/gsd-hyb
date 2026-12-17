@@ -301,6 +301,17 @@ profile: writing
   </files>
   <verify>rubric: the voice matches STYLE.md</verify>
 </task>
+
+<task type="auto">
+  <name>Command, then judgements</name>
+  <verify>
+    echo "ran"
+
+    Rubric: the voice matches STYLE.md: score >= 4/5
+      on every page
+    manual: compare with the mockup > 3 times
+  </verify>
+</task>
 PL
   cat > "$d/docs/guide.md" <<'MD'
 ---
@@ -461,6 +472,33 @@ profile: writing
     ```
   </verify>
   <done>500-800 words</done>
+</task>
+<task type="auto">
+  <name>Command, then judgements</name>
+  <files>docs/guide.md</files>
+  <verify>
+    wc -w docs/guide.md
+    rubric: the voice matches STYLE.md: score >= 4/5
+    manual: compare with the mockup
+  </verify>
+  <done>read</done>
+</task>
+PL
+  cat > "$d/.gsd/phases/2/2-PLAN.md" <<'PL'
+---
+phase: 2
+plan: 2
+wave: 1
+profile: writing
+---
+<task type="auto">
+  <name>Command after a judgement</name>
+  <files>docs/other.md</files>
+  <verify>
+    manual: read it
+    wc -w docs/other.md
+  </verify>
+  <done>read</done>
 </task>
 PL
 done

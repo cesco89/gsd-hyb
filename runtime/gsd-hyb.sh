@@ -1371,6 +1371,12 @@ cmd_mark() {
 
 # ---- precheck
 
+# verify_split <cmd|judge> <verify text>: the command lines, or everything from the first manual: or
+# rubric: line on (for the verifier: prose, never run)
+verify_split() {
+  printf '%s\n' "$2" | LC_ALL=C awk -v w="$1" 'BEGIN { j = 0; want = (w == "judge") }
+    !j && tolower($0) ~ /^[ \t]*(manual|rubric):/ { j = 1 } j == want { print }'
+}
 # plan_tasks <plan file>: per task "T<TAB>type<TAB>name", then "C<TAB>line" for each line of its
 # <verify> command (blank edges, common indent, a code fence or single backticks removed), then
 # "F<TAB>path" for each entry of <files>
@@ -1505,9 +1511,9 @@ precheck_run() {
       *checkpoint*) nm=$((nm + 1)); printf '### %s: MANUAL (%s task)\n\n' "$title" "$ty" >> "$body"; return 0 ;;
     esac
     if [ -z "$cmd" ]; then nm=$((nm + 1)); printf '### %s: NO VERIFY\n\nThe task has no <verify> command.\n\n' "$title" >> "$body"; return 0; fi
-    case "$(printf '%s' "$cmd" | head -n 1 | tr 'A-Z' 'a-z')" in
-      manual:*|rubric:*) nm=$((nm + 1)); printf '### %s: MANUAL\n\n~~~~\n%s\n~~~~\n\n' "$title" "$cmd" >> "$body"; return 0 ;;
-    esac
+    local judge; judge="$(verify_split judge "$cmd")"; cmd="$(verify_split cmd "$cmd")"
+    if [ -n "$judge" ]; then nm=$((nm + 1)); printf '### %s: MANUAL\n\n~~~~\n%s\n~~~~\n\n' "$title" "$judge" >> "$body"; fi
+    [ -n "$cmd" ] || return 0
     # a <verify> that mixes the command with prose (e.g. "pytest (exit 0)") is not valid shell
     if ! "${BASH:-bash}" -n -c "$cmd" < /dev/null > "$out" 2>&1; then rc=258
     else rc="$(run_check "$out" "$to" "${BASH:-bash}" -c "exec 2>&1
@@ -1706,7 +1712,10 @@ plan_check_run() {
     [ "$hd" = 1 ] || add_w "$t: no <done>"
     [ -n "$files" ] || add_w "$t: no <files>"
     if [ -z "$cmd" ]; then add_e "$t: no <verify>"; return 0; fi
-    case "$(printf '%s' "$cmd" | head -n 1 | tr 'A-Z' 'a-z')" in manual:*|rubric:*) return 0 ;; esac
+    local judge; judge="$(verify_split judge "$cmd")"; cmd="$(verify_split cmd "$cmd")"
+    printf '%s\n' "$judge" | LC_ALL=C awk 'NF && tolower($0) !~ /^[ \t]*(manual|rubric):/ { f = 1 } END { exit !f }' &&
+      add_w "$t: lines after a manual: or rubric: line are never run (put the commands before it)"
+    [ -n "$cmd" ] || return 0
     if ! "${BASH:-bash}" -n -c "$cmd" < /dev/null > /dev/null 2>&1; then
       add_e "$t: <verify> is not valid bash (keep only the command there; the expected result goes in <done>)"; return 0
     fi

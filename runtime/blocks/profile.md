@@ -17,8 +17,9 @@
 >    and follow it for the whole task. It adds to this agent's rules; on what counts as evidence
 >    or as done, the profile wins.
 > 4. Planner: a task's `<verify>` holds only what precheck can run with bash, one or more
->    command lines, or a single `manual: <check>` or `rubric: <criterion>` line. Never add prose
->    to a command (not `pytest -q (exit 0)`): the expected result goes in `<done>`.
+>    command lines; judgements go last, one `manual: <check>` or `rubric: <criterion>` per line
+>    (from the first of them on, nothing is run: the verifier judges it). Never add prose to a
+>    command (not `pytest -q (exit 0)`): the expected result goes in `<done>`.
 >    In a phase with two or more profiles, a wave-1 plan creates or updates `CONTRACTS.md` at the
 >    project root: one row per set of files one profile writes and another reads, columns
 >    `Contract | Files | Owner | Readers | Check`. Check is a command precheck runs (for a format

@@ -1744,6 +1744,18 @@ function Get-VerifyLines([string]$v) {
 }
 
 # tasks of a plan: @{ type; name; cmd (lines); files }
+# splits the lines of a <verify>: cmd = the command lines; judge = everything from the first manual: or
+# rubric: line on (for the verifier: prose, never run); extra = judge has lines without the prefix
+function Split-Verify($lines) {
+    $rx = '^[ \t]*(manual|rubric):'; $c = @(); $j = @(); $extra = $false
+    foreach ($l in $lines) {
+        $low = $l.ToLowerInvariant()
+        if ($j.Count -gt 0 -or $low -cmatch $rx) { $j += $l; if ($l.Trim() -ne "" -and $low -cnotmatch $rx) { $extra = $true } }
+        else { $c += $l }
+    }
+    while ($c.Count -gt 0 -and $c[$c.Count - 1] -eq "") { $c = @($c | Select-Object -First ($c.Count - 1)) }
+    return @{ cmd = $c; judge = $j; extra = $extra }
+}
 function Get-PlanTasks([string]$path) {
     $tasks = @(); $in = $false; $buf = ""; $ty = ""
     foreach ($l in (Get-Lines $path)) {
@@ -1951,8 +1963,10 @@ function Invoke-PrecheckRun($conf, [string]$phase, [int]$to) {
             $title = "${f}: $($task.name)"
             if ($task.type -clike "*checkpoint*") { $st.m++; [void]$body.Append("### ${title}: MANUAL ($($task.type) task)$nl$nl"); continue }
             if ($task.cmd.Count -eq 0) { $st.m++; [void]$body.Append("### ${title}: NO VERIFY$nl${nl}The task has no <verify> command.$nl$nl"); continue }
-            $cmd = $task.cmd -join $nl
-            $first = $task.cmd[0].ToLowerInvariant(); if ($first.StartsWith("manual:") -or $first.StartsWith("rubric:")) { $st.m++; [void]$body.Append("### ${title}: MANUAL$nl$nl~~~~$nl$cmd$nl~~~~$nl$nl"); continue }
+            $vs = Split-Verify $task.cmd
+            if ($vs.judge.Count -gt 0) { $st.m++; [void]$body.Append("### ${title}: MANUAL$nl$nl~~~~$nl$($vs.judge -join $nl)$nl~~~~$nl$nl") }
+            if ($vs.cmd.Count -eq 0) { continue }
+            $cmd = $vs.cmd -join $nl
             $scr = if ($bash) { "exec 2>&1$nl$cmd" } else { "`$ErrorActionPreference = 'Continue'$nl& {$nl$cmd$nl} 2>&1$nl" + 'exit $LASTEXITCODE' + $nl }
             # a <verify> that mixes the command with prose (e.g. "pytest (exit 0)") is not valid shell
             $r = $null
@@ -2260,11 +2274,12 @@ function Invoke-PlanCheckRun($conf, [string]$phase) {
             if (-not $task.done) { $warns += "${tt}: no <done>" }
             if ($task.files.Count -eq 0) { $warns += "${tt}: no <files>" }
             if ($task.cmd.Count -eq 0) { $errs += "${tt}: no <verify>"; continue }
-            $first = $task.cmd[0].ToLowerInvariant(); if ($first.StartsWith("manual:") -or $first.StartsWith("rubric:")) { continue }
-            if (-not $bash) { continue }
-            $cmd = $task.cmd -join "`n"
+            $vs = Split-Verify $task.cmd
+            if ($vs.extra) { $warns += "${tt}: lines after a manual: or rubric: line are never run (put the commands before it)" }
+            if ($vs.cmd.Count -eq 0 -or -not $bash) { continue }
+            $cmd = $vs.cmd -join "`n"
             if ((Invoke-Check $bash $cmd 30 "" -SyntaxOnly).code -ne 0) { $errs += "${tt}: <verify> is not valid bash (keep only the command there; the expected result goes in <done>)"; continue }
-            $word = ""; foreach ($l in $task.cmd) { if ($l.Trim() -ne "") { $word = ($l.Trim() -split '\s+')[0]; break } }
+            $word = ""; foreach ($l in $vs.cmd) { if ($l.Trim() -ne "") { $word = ($l.Trim() -split '\s+')[0]; break } }
             if ($word -match '[/=\\]') { continue }
             if ((Invoke-Check $bash ("command -v " + (Get-QuotedSh $word)) 30 "").code -ne 0) { $warns += "${tt}: '$word' is not a command on this machine" }
         }
