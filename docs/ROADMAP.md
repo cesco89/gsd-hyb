@@ -1,16 +1,15 @@
-# gsd-hyb roadmap (v1.1 → v1.2)
+# gsd-hyb roadmap
 
 Goal: the best trade-off between **result quality** and **token use**, for any kind of GSD project
 (code, writing, research, data, design, or a mix), with results that stay consistent from run to run.
 
 Status: `[ ]` todo · `[~]` in progress · `[x]` done · `[?]` depends on a measurement
 
-Where we are (2026-12-17): v1.1.0 released (phases 0, 1, 2a, 3, 4, 5 and 6). Phase 6 passed
-its IDE exit check, which also ran profiles, plan-check, precheck, report and handoff. Phase 7b
-(code hygiene, added 2026-12-14): steps A, B, C and D are done. The IDE run of the `quality`
-level (NEXT 2.2) is done: two runs, with their fixes committed. The hygiene bench (7b) and bench
-2b ran in scope A (`docs/BENCH-7B.md`, `docs/BENCH-2B.md`). Phase 7 is done: its exit was met by
-the `t5` run (`docs/BENCH-T5.md`). Open: the smaller items (one defect found by `t5`) and phase 8.
+Where we are (2026-12-17): v1.2.0 closes phases 7 (mixed projects) and 7b (code hygiene), after
+v1.1.0 (phases 0, 1, 2a, 3, 4, 5 and 6). The benches 7b and 2b ran in a reduced scope
+(`docs/BENCH-7B.md`, `docs/BENCH-2B.md`), `t5` met phase 7's exit (`docs/BENCH-T5.md`), and a
+complete live test found nine defects, all fixed before the release (`docs/LIVE-TEST-v1.2.md`).
+Next: the improvements listed in that report, then the items still marked `[ ]`, `[~]` or `[?]`.
 
 ---
 
@@ -103,10 +102,11 @@ Deliverable from us: a minimal agent file, a scratch project and a step-by-step 
       re-run after the prompt change.
 
 **2b. Writing task `t4` (mini text adventure, text only).**
-- [ ] Engine and scene format given; task: write one act from a spec.
-- [ ] Hidden grading: deterministic scene-graph checks (targets exist, endings reachable, flags set
-      before read) + a rubric scored by a fixed, blind Claude grader. Grader agreement measured by
-      grading the same output twice.
+- [~] Engine and scene format given; task: write one act from a spec. Kit built; v1.2.0 ran only
+      scope A: the planner and the acceptance role, 2 Claude calls (`docs/BENCH-2B.md`).
+- [~] Hidden grading: deterministic scene-graph checks (targets exist, endings reachable, flags set
+      before read): done, 6 of 6 planted defects caught. A rubric scored by a fixed, blind Claude
+      grader, with its agreement measured by grading the same output twice: not run.
 
 **Exit:** role × model × domain table → recommended presets per profile and per quality level.
 Cost to plan for: ~72 short Claude runs plus grader passes; the Gemini runs of t4 are manual.
@@ -491,16 +491,18 @@ the harness.
 - After the matrix: decide whether more runs are needed (more repeats, a third phase, more variants).
 
 **Exit:** 7b implemented with parity passing; the `quality` IDE run shows deps checkpoint, index,
-`<reuse>` and refactor working (done 2026-12-15, except the deps checkpoint: in both runs the
-package was declared, so it never fired; the hygiene bench's phase 2 forces one); the targeted matrix done, presets and levels updated only where it
-shows a gain. Results in `docs/BENCH-7B.md`.
+`<reuse>` and refactor working (done 2026-12-15; the deps checkpoint fired in the hygiene bench); the targeted matrix done, presets
+and levels updated only where it shows a gain. Results in `docs/BENCH-7B.md`.
+**Met in scope A** (2026-12-16): one v1.1 and one v1.2 run, no default changed; the rest of the
+matrix is deferred.
 
 ## Phase 8 — Release
 
 - [x] `v1.1.0` (2026-12-13): phases 0, 2a and 3-6, released from `dev/v1.1` to `main` and
       GitHub; README with flow diagrams; CHANGELOG; global skill re-installed.
-- [ ] `v1.2.0`: phases 7 and 7b, bench 2b, the open items above. Plan and working rules in
-      `docs/NEXT-v1.2.0.md` on branch `dev/v1.2`.
+- [x] `v1.2.0` (2026-12-17): phases 7 and 7b, benches 7b and 2b in scope A, `t5`, the live test and
+      its fixes, from `dev/v1.2`. Working notes in `docs/NEXT-v1.2.0.md`.
+- [ ] Next version: the improvements in `docs/LIVE-TEST-v1.2.md`.
 
 ---
 
@@ -513,4 +515,4 @@ shows a gain. Results in `docs/BENCH-7B.md`.
 0 ─► 3 ─► 4 ────────┘
 ```
 
-Phases 0, 2a and 3 can start now, in parallel with the IDE spike.
+Every phase is done; what is left of phase 2 and the `[?]` items wait for a measurement.

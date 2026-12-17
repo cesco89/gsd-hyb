@@ -1,7 +1,7 @@
 # Bench 2b: writing task t4 (mini text adventure)
 
-Status: **design and decision rules, written on 2026-12-16 before any model run.** Results: pending,
-except the zero-token self-test below.
+Status: **design and decision rules, written on 2026-12-16 before any model run.** Scope
+A has run: see [Results](#results-scope-a-2026-12-16).
 
 This bench answers ROADMAP phase 2b, scaled down as bench 2a was: one run per variant, and only the
 variants that answer a question. It also closes two open exit checks: phase 4 (`precheck` catches

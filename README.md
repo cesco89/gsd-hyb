@@ -17,9 +17,10 @@ rare, reasoning-heavy work: Opus for research and blocking bugs, Sonnet for plan
 does the frequent work: execution, verification and debugging. A cheap Gemini model in the chat
 only coordinates, and scripts do every step that has an objective answer, at no token cost.
 
-**Version 1.1.0** adds profiles for non-code work (writing, research, data, design), quality
-levels, token-free checks (`plan-check`, `precheck`), per-phase reports, optional acceptance and
-reviewer roles, and an image agent. See [CHANGELOG.md](CHANGELOG.md).
+**Version 1.2.0** adds code hygiene: the project's own linter, type checker, tests and formatter run
+by scripts, dependencies decided before the code and checked on their registries, an index of
+reusable code, and `/refactor`. Mixed projects get contracts between profiles, and a plan stopped at
+a checkpoint resumes from your answer. See [CHANGELOG.md](CHANGELOG.md).
 
 All file changes are made by two bundled scripts with the same behaviour, `gsd-hyb.ps1` and
 `gsd-hyb.sh`. They validate the configuration, back up every file before writing, verify the
@@ -93,6 +94,8 @@ Restart Antigravity (or open a new chat) and `/gsd-hyb` is available in every wo
 
 **Updating the skill:** run `git pull` in that folder, then run `/gsd-hyb` in each project and
 choose *re-apply*. `apply` also refreshes the project's copy of the runtime in `.agents/gsd-hyb/`.
+A config from 1.1 stays valid: the features of 1.2 stay off until their keys are added, and
+*re-apply* offers them.
 
 ---
 
@@ -134,7 +137,7 @@ flowchart LR
     A(["/gsd-hyb"]) --> B[detect] --> C{GSD?}
     C -- no --> D[install GSD] --> E
     C -- yes --> E([wizard]) --> F([you confirm]) --> G[apply] --> H{verify}
-    H -- ok --> I([new chat])
+    H -- ok --> K[commit the setup] --> I([new chat])
     H -- fail --> J[roll back]
 
     classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
@@ -142,7 +145,7 @@ flowchart LR
     classDef check fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
     classDef stop fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
     class A,E,F,I you
-    class B,D,G script
+    class B,D,G,K script
     class C,H check
     class J stop
 ```
@@ -155,13 +158,14 @@ time: profiles (from SPEC.md), preset, quality level, the artist (design only) a
 
 ```mermaid
 flowchart LR
-    P(["/plan N"]) --> R[researcher] --> PL[planner] --> PC{plan-check}
+    P(["/plan N"]) --> R[researcher] --> DC[deps-check] --> PL[planner] --> PC{plan-check}
     PC -- "errors, 1 retry" --> PL
     PC -- ok --> X(["/execute N"]) --> W{wave}
     W -- plan --> EX[executor]
     W -- "agent: artist" --> AR[artist]
     EX --> E[end of wave]
     AR --> E
+    EX -. "needs you" .-> CP([checkpoint]) -. "your answer" .-> EX
     E -- "plans left" --> W
 
     classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
@@ -169,16 +173,17 @@ flowchart LR
     classDef gemini fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
     classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
     classDef check fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
-    class P,X you
+    class P,X,CP you
     class R,PL claude
     class EX,AR gemini
-    class E script
+    class E,DC script
     class PC,W check
 ```
 
-Research runs only when GSD asks for it. `plan-check` costs no tokens. Each plan of a wave goes
-to a Gemini subagent; the artist stops at a checkpoint when you must approve images. The end of a
-wave syncs `.gsd/` artifacts, runs `lint-artifacts` and commits.
+Research runs only when GSD asks for it. `deps-check` and `plan-check` cost no tokens. Each plan of
+a wave goes to a Gemini subagent. A plan stops at a checkpoint when it needs you (a package nobody
+planned, images to approve) and continues from your answer. The end of a wave syncs `.gsd/`
+artifacts, commits and runs `lint-artifacts`, whose last line tells the chat the next step.
 
 ### A phase: verify and close
 
@@ -318,8 +323,8 @@ never plans; neither model clearly won on escalation, so it stays on Opus from `
 - Changing one of those values by hand turns the level into `custom` (the values stay as written).
   Changing a role's engine under a level gives that role the level's model for the new engine.
 - A config without `quality.level` (gsd-hyb 1.0) works as `custom`, with the plan check off.
-- The refactor models (refactorer on Gemini `flash`, escalation on Claude Sonnet · high) are
-  provisional: the hygiene bench of phase 7b chooses them.
+- The refactor models (refactorer on Gemini `flash`, escalation on Claude Sonnet · high) were not
+  compared with others in a bench.
 
 ### Optional roles: acceptance and reviewer
 
@@ -1090,7 +1095,7 @@ C, level `balanced`, plus the artist, acceptance, reviewer and `refactor=auto`.
   This and the other eight defects of the run are fixed in v1.2.0: a second, one-phase run in the IDE
   went through every step.
 
-This is one run on one small project, so the numbers are indicative. What was exercised, the
+The table comes from one run on one small project, so the numbers are indicative. What was exercised, the
 defects found and the planned improvements are in [docs/LIVE-TEST-v1.2.md](docs/LIVE-TEST-v1.2.md).
 
 ---
@@ -1111,14 +1116,19 @@ defects found and the planned improvements are in [docs/LIVE-TEST-v1.2.md](docs/
 - Gemini API-key billing for native subagents is not documented by Google.
 - `generate_image` cannot choose a size or folder (always a 1024x1024 JPEG in Antigravity's
   folder), hence the `asset` step. Consistency between images relies on references and the art
-  bible; it was measured on one sample in the spike, not yet on a full set.
+  bible; the largest set checked so far has 7 images.
 - `sync` does not copy images an artist left uncommitted in a worktree; `cleanup` keeps such a
   worktree and reports it, so nothing is lost. The artist commits each task.
-- The `quality` level (acceptance, reviewer, `pro` verifier, `refactor=auto`) ran end to end in
-  the IDE twice, each time on one small Python phase. The role order, the artifacts and the
-  refactor gate worked as designed. Other languages and longer projects are covered only by the
-  parity test.
-- `/refactor` ran for real once, with the Gemini refactorer (green on the first attempt). The
+- Every IDE run so far used a small project on Windows, with Python as the only programming
+  language. Other languages are covered only by the parity test; longer projects are not tested.
+- `gsd-hyb.sh` is tested with Git Bash on Windows; it has not been run on macOS or Linux yet.
+- When `git init` runs while the folder is open in Antigravity, subagents get no worktrees until you
+  close and reopen it; until then the plans of a wave run one at a time.
+- Antigravity often does not attach a command's workflow to the chat. The always-on rule makes the
+  chat read it first; a chat opened before the setup does not have that rule, so start a new one.
+- The setup's and the rule's instructions are followed by a cheap chat model: what must not be
+  skipped is checked or printed by the scripts, the rest (links, language) can still slip.
+- `/refactor` ran for real with the Gemini refactorer and its gate twice, both times green. The
   Claude escalation is covered only by the parity test. The refactorer may not change test files,
   so a reviewer `should-fix` about a test is left for you to fix. Test files are recognized by name and folder
   (`tests/`, `test_*.py`, `*.test.ts`, `*Test.java`, ...); a test file named otherwise is not
@@ -1144,7 +1154,7 @@ gsd-hyb/
 ├── CHANGELOG.md          # release notes
 ├── LICENSE               # MIT
 ├── assets/banner.svg     # README header image
-├── docs/ROADMAP.md       # plan for the next versions
+├── docs/                 # ROADMAP.md, bench results (BENCH-*.md), live test, notes for the next version
 ├── tests/parity.sh       # PowerShell vs bash parity test
 └── runtime/
     ├── gsd-hyb.ps1       # Windows PowerShell 5.1+ / 7 (pure ASCII)
@@ -1153,7 +1163,10 @@ gsd-hyb/
     ├── blocks/           # templates inserted into GSD files ({{PLACEHOLDERS}} filled from the config)
     ├── prompts/          # prompts for claude -p roles (_common.md + one per role)
     ├── profiles/         # code, writing, research, data, design: per-role rules and evidence
-    ├── tools/            # asset.py (images), codetools.py (code tools), deptools.py (dependencies): shared by both scripts
+    ├── tools/            # Python tools shared by both scripts: asset.py (images), codetools.py (code
+    │                     #   tools), contracts.py, deptools.py (dependencies), indextools.py (reuse),
+    │                     #   refactortools.py
+    ├── levels/           # economy.conf, balanced.conf (default), quality.conf
     └── presets/          # A.conf, B.conf, C.conf (default)
 ```
 
@@ -1169,11 +1182,10 @@ bash tests/parity.sh                       # clones the newest GSD from GitHub
 bash tests/parity.sh --gsd ../path/to/gsd  # or uses a local GSD checkout
 ```
 
-It runs the same commands with both scripts on two copies of a project (config, apply, re-apply,
-verify, status, restore, invalid input, a GSD tree with a missing anchor) and compares exit codes,
-output and every project file. `detect`, `install`, `sync`, `cleanup` and `claude-run` are not
-covered: they need the network, Antigravity worktrees or model calls. `claude-run` is covered
-up to the model call: with `GSD_HYB_DRY_RUN=1` it validates its arguments and the profiles, prints
+It runs the same commands with both scripts on two copies of a project (14 scenarios, 332 steps)
+and compares exit codes, output and every project file. `install` clones a local copy of GSD
+(`GSD_HYB_UPSTREAM=<git URL>`). `detect`, and `sync` and `cleanup` with Antigravity worktrees, are
+not covered. `claude-run` is covered up to the model call: with `GSD_HYB_DRY_RUN=1` it validates its arguments and the profiles, prints
 the prompt it would send and exits. The test also fixes the clock (`GSD_HYB_NOW`), the Gemini quota
 reading (`GSD_HYB_USAGE_FILE=<saved agy usage JSON>`, or `none` to skip snapshots), the Claude
 quota reading (`GSD_HYB_CLAUDE_USAGE_FILE=<saved /usage text>`, or `none`), the OS

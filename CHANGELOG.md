@@ -5,6 +5,13 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-17
+
+Code hygiene (the project's own tools, dependencies decided before the code, reuse, `/refactor`),
+mixed projects with contracts between profiles, checkpoints that resume, and scripts that tell the
+chat its next step. Measured in one complete IDE run and one retest
+([docs/LIVE-TEST-v1.2.md](docs/LIVE-TEST-v1.2.md)).
+
 ### Added
 - **Claude quota in the metrics**: each quota snapshot also reads the Claude subscription's
   5-hour and weekly usage with `claude -p "/usage"` (a built-in command: no model call, no
@@ -120,11 +127,6 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   chat to run it now while the passing phase has findings and no `REFACTOR.md`; with `manual`
   `cleanup` offers it when the closed phase has findings, and runs a gate the chat skipped. Text work in `runtime/tools/refactortools.py`.
   File patches accept `key!=value` and several conditions joined by `,`.
-- The Claude researcher may read web pages: `claude-run --role researcher` allows `WebSearch` and
-  `WebFetch` (only for that role).
-- Clean-code rules in the `code` and `data` profiles: only what the task needs, plain code, reuse
-  before extracting, no rule suppression without a reason; the reviewer looks for dead code and
-  needless abstractions.
 - **Contracts between profiles** (mixed projects): `CONTRACTS.md` at the project root lists the
   files one profile writes and another reads (Contract, Files, Owner, Readers, Check). `precheck`
   adds an "Integration checks" section when the phase's plans use two or more profiles or touch a
@@ -138,7 +140,25 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   or no Owner; a Check that is not valid bash is an error. The planner (Gemini block and Claude
   prompt) writes `CONTRACTS.md` in a wave-1 plan of a mixed phase.
 
+### Changed
+- Upgrading from 1.1: run `/gsd-hyb` and choose *re-apply*. A config without the new keys
+  (`code.*`, `deps.*`, `refactor*`) keeps the 1.1 behaviour for them; the setup offers to add them.
+- With `deps.check=on`, an executor that needs a package nobody planned stops at a checkpoint instead
+  of installing it.
+- `apply` ends with a `setup:` line while the setup files are not committed.
+- The Claude researcher may read web pages: `claude-run --role researcher` allows `WebSearch` and
+  `WebFetch` (only for that role).
+- Clean-code rules in the `code` and `data` profiles: only what the task needs, plain code, reuse
+  before extracting, no rule suppression without a reason; the reviewer looks for dead code and
+  needless abstractions.
+
 ### Fixed
+- `gsd-hyb.ps1` could stop in the middle of `precheck` when a check timed out: `taskkill` reports on
+  stderr a child process that has already ended, and PowerShell 5.1 took that for a fatal error.
+  `sync` outside a git repository stopped for the same reason.
+- An artist that stopped for an approval wrote no `<n>-CHECKPOINT.md`, so the answer could not be
+  recorded nor the plan resumed in a new chat (bench t5). It now follows the executor's protocol, and
+  `checkpoint` names `gsd-hyb-artist` in its resume line.
 - The chat sometimes skipped `lint-artifacts` after a wave (7 waves of about 32 in the IDE runs), so
   that wave's code was not formatted and the code index was not refreshed. `lint-artifacts` now
   ends with a `next:` line (the next wave, its plans, and the command to run after it), and the
@@ -310,6 +330,7 @@ Initial release: GSD install, per-role routing (Gemini native subagents / Claude
 presets A/B/C (C default), billing setup without handling keys, backups and restore, worktree
 sync and cleanup, GSD-style automatic commits, PowerShell and bash runtimes with identical output.
 
-[Unreleased]: https://github.com/cesco89/gsd-hyb/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/cesco89/gsd-hyb/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/cesco89/gsd-hyb/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/cesco89/gsd-hyb/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/cesco89/gsd-hyb/releases/tag/v1.0.0

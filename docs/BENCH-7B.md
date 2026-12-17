@@ -1,6 +1,7 @@
 # Bench 7b: hygiene matrix
 
-Status: **design and decision rules, written on 2026-12-16 before any run.** Results: pending.
+Status: **design and decision rules, written on 2026-12-16 before any run.** Scope A has
+run: see [Results](#results-scope-a-2026-12-16).
 
 ## Scope A (decided 2026-12-16, before any run)
 

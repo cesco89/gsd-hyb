@@ -1,5 +1,8 @@
 # Next release: v1.2.0 — starting context
 
+> **Closed on 2026-12-17 with the release of v1.2.0.** Kept as history. The live test that came after
+> section 2.5 and the list for the next version are in [LIVE-TEST-v1.2.md](LIVE-TEST-v1.2.md).
+
 Read this first in a new session that continues gsd-hyb after v1.1.0. It says where things are,
 what is left, and how to work. The full plan and history are in [ROADMAP.md](ROADMAP.md); the
 user-facing behaviour is in [../README.md](../README.md) and [../CHANGELOG.md](../CHANGELOG.md).
