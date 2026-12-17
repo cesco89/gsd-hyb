@@ -4,32 +4,72 @@
 
 # gsd-hyb — hybrid model orchestration for GSD in Antigravity
 
-`gsd-hyb` is a global Antigravity skill (`/gsd-hyb`). It installs
-[GSD — Get Shit Done for Antigravity](https://github.com/toonight/get-shit-done-for-antigravity)
-in a project and makes each GSD role run on a model you choose:
+`gsd-hyb` is a global Antigravity skill (`/gsd-hyb`) built on top of
+[GSD — Get Shit Done for Antigravity](https://github.com/toonight/get-shit-done-for-antigravity).
+GSD gives the method: spec, plan, execute in waves, verify with evidence. gsd-hyb keeps that method
+and changes two things: **which model does each step**, and **how much is checked by scripts
+instead of being left to a model**.
 
-- **Gemini roles** run as Antigravity native subagents (`invoke_subagent`), on your Google AI plan.
-- **Claude roles** run through the Claude Code CLI (`claude -p`), on your Claude plan or API key.
-  They never use Antigravity's own Claude quota.
+## Why gsd-hyb
 
-The default (**preset C**, quality level **balanced**) is tuned to save tokens. Claude does the
-rare, reasoning-heavy work: Opus for research and blocking bugs, Sonnet for planning. Gemini flash
-does the frequent work: execution, verification and debugging. A cheap Gemini model in the chat
-only coordinates, and scripts do every step that has an objective answer, at no token cost.
+| Plain GSD | With gsd-hyb |
+|---|---|
+| Suggests a kind of model for each phase, but you switch by hand; its agents run on Gemini | Each role runs on the model you assign, Gemini or Claude, with no switching |
+| Commits, syncs and checks are instructions the chat has to remember; a cheap chat model skips some | Scripts do those steps, or print the next one for the chat |
+| The planner reviews its own plans | A script checks them before `/execute`, with one automatic fix |
+| The executor may add a missing package on its own | Packages are decided in the plan and looked up on their registries; any other one needs your approval |
+| "Done" is designed around software | [Profiles](#profiles) define the evidence for code, writing, research, data and design |
+| After three failed attempts, the problem comes back to you | It first goes to a stronger model |
+| No record of what a phase cost | Cost, quota and outcome for every phase |
 
-**Version 1.2.0** adds code hygiene: the project's own linter, type checker, tests and formatter run
-by scripts, dependencies decided before the code and checked on their registries, an index of
-reusable code, and `/refactor`. Mixed projects get contracts between profiles, and a plan stopped at
-a checkpoint resumes from your answer. See [CHANGELOG.md](CHANGELOG.md).
+## Principles
 
-All file changes are made by two bundled scripts with the same behaviour, `gsd-hyb.ps1` and
-`gsd-hyb.sh`. They validate the configuration, back up every file before writing, verify the
-result and roll back on failure.
+- **Quality and consistency first, then savings.** Tokens are cut only where the result does not
+  suffer.
+- **The right model for each job.** Strong models for the rare, hard decisions; fast ones for the
+  frequent work.
+- **If a script can answer, no model is asked.** Objective checks cost no tokens and give the same
+  answer every time.
+- **What must not be skipped lives in code, not in a prompt.**
+- **Whoever does the work does not set its exam.** Optional acceptance checks are written without
+  seeing the code.
+- **You decide what matters.** New packages, images and spending on API keys need your consent.
+- **Patches, not a fork.** Small marked blocks in GSD's files, backed up and reversible.
+- **Measured, limits included.** Defaults change only when a test shows a gain
+  ([Tests and benchmarks](#tests-and-benchmarks)).
+
+## Features
+
+- **Hybrid routing:** Gemini roles run as Antigravity native subagents (`invoke_subagent`), on your
+  Google AI plan; Claude roles run through the Claude Code CLI (`claude -p`), on your Claude plan or
+  API key. They never use Antigravity's own Claude quota.
+- **[Presets](#presets) and [quality levels](#quality-levels):** `economy`, `balanced` or `quality` in
+  one setting.
+- **[Work profiles](#profiles):** code, writing, research, data, design, or your own;
+  [contracts](#contracts-between-profiles) where two profiles meet.
+- **[Checks without tokens](#checks-reports-and-handoff):** plans, `<verify>` commands, linter, types,
+  tests, links, images.
+- **[Dependency control](#dependencies):** existence, deprecation and known vulnerabilities, before the
+  code is written.
+- **[Reuse](#reuse) and [cleanup](#refactor-refactor-n):** an index of existing code, copied-code
+  detection, and `/refactor` with automatic undo.
+- **[Optional roles](#optional-roles-acceptance-and-reviewer):** acceptance, reviewer,
+  [image artist](#images-the-artist).
+- **[Checkpoints that resume](#checkpoints-when-an-executor-stops)**, even in a new chat.
+- **[Reports and handoff](#report-and-handoff):** cost and quota per phase, and a short file to start the
+  next chat.
+- **[Safe setup](#what-the-setup-asks):** guided, with backup, verification, rollback and full restore.
+
+*New in 1.2.0:* code tools, dependency control, reuse, `/refactor`, contracts and checkpoints. See
+[CHANGELOG.md](CHANGELOG.md).
 
 ---
 
 ## Contents
 
+- [Why gsd-hyb](#why-gsd-hyb)
+- [Principles](#principles)
+- [Features](#features)
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Quick start](#quick-start)
@@ -384,6 +424,11 @@ the setup's rollback. See [Tests and benchmarks](#tests-and-benchmarks).
 
 ## Roles and presets
 
+The default (**preset C**, quality level **balanced**) is tuned to save tokens. Claude does the
+rare, reasoning-heavy work: Opus for research and blocking bugs, Sonnet for planning. Gemini flash
+does the frequent work: execution, verification and debugging. A cheap Gemini model in the chat
+only coordinates, and scripts do every step that has an objective answer, at no token cost.
+
 | Role | GSD agent | What it does |
 |------|-----------|--------------|
 | Research | `gsd-researcher` | Phase research (`/plan`, `/research-phase`) and codebase mapping (`/map`) |
@@ -668,6 +713,10 @@ Tips:
 ---
 
 ## How it works
+
+All file changes are made by two bundled scripts with the same behaviour, `gsd-hyb.ps1` and
+`gsd-hyb.sh`. They validate the configuration, back up every file before writing, verify the
+result and roll back on failure.
 
 ### Patches, not forks
 
