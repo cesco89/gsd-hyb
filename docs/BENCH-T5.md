@@ -92,12 +92,15 @@ below the earlier 0.16–0.26 (third sample).
      promotes it later.
    - `profiles/design.md` treats a `draft` left after the retries as something to report. The
      verifier put it in its notes and opened no gap.
+   - Fixed in `e75ff7d`: a good image is `ready`; `draft` is left for a failed one.
 3. **Minor, known pattern: the chat closed only wave 1.**
    - After waves 2–4 it did not run `lint-artifacts`, which `close-wave` asks for.
    - Those waves ran in the project and the agents committed their own summaries, and
      `lint-artifacts` is info only, so nothing was lost.
    - It is the known pattern: the Hydrogen Low chat skips steps that are written only in
      workflow text.
+   - Correction (2026-12-17): `usage.log` of all the IDE runs shows about 7 skipped waves of 32,
+     so most waves are closed. Since `9fea843`, `lint-artifacts` prints the next step.
 4. Kit only (outside the repo): H14 prints an empty `missing: ` detail when it passes.
 
 Not yet seen in the IDE:

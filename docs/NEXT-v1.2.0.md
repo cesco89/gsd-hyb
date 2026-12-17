@@ -175,10 +175,10 @@ quota: scale it down as bench 2a was (one run per variant, the variants that ans
   - the planner wrote `CONTRACTS.md` unprompted (4 contracts).
 - **Exit met:** every integration check passed (3 PASS, 1 manual row checked by the verifier).
 
-### 2.5 Smaller items
+### 2.5 Smaller items — done (2026-12-17)
 
-- `sync` copying images an artist left uncommitted in a worktree (deferred in phase 6; today
-  `cleanup` keeps such a worktree and reports it).
+- `sync` copying images an artist left uncommitted in a worktree: **not in v1.2.0**. `cleanup`
+  keeps such a worktree and reports it, and in `t5` the artist committed every task.
 - `[?]` `spec-review` (one Opus call that reviews SPEC.md before the roadmap): only if a bench
   shows fewer gap closures.
 - Palette reduction in `asset`: only if a real project needs it.
@@ -191,9 +191,15 @@ quota: scale it down as bench 2a was (one run per variant, the variants that ans
     Contract, `continuation:`), and the resume line of `checkpoint` names `gsd-hyb-artist` for
     a plan with `agent: artist`. Parity scenario 9 gained 2 steps.
   - Not yet seen in the IDE.
-- Candidates from `t5`, if cheap:
-  - scene images stay `draft` in `ASSETS.md`, because no step promotes them;
-  - the Hydrogen Low chat closed only wave 1 (no `lint-artifacts` after waves 2–4).
+- Candidates from `t5`, both **fixed**, neither seen in the IDE yet:
+  - scene images stayed `draft` in `ASSETS.md`: a good image is now `ready`, and `draft` means it
+    still fails after the retries (`e75ff7d`);
+  - the chat skipped `lint-artifacts` after waves 2–4 (in all IDE runs, about 7 waves of 32):
+    `lint-artifacts` now prints a `next:` line with the next wave, and the resume line of
+    `checkpoint` names the command (`9fea843`). Gap waves are not covered by a printed line.
+- Leftovers of the quality runs: not worth a change (a `should-fix` on a test file is left to the
+  user, as README says; the English GSD banner; acceptance in parallel with the last wave's close;
+  the "could not run commands" remark).
 
 ### 2.6 Release v1.2.0
 
