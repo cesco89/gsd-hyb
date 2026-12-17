@@ -47,6 +47,7 @@ result and roll back on failure.
 - [Files it touches](#files-it-touches)
 - [Script reference](#script-reference)
 - [Troubleshooting](#troubleshooting)
+- [Live test and performance](#live-test-and-performance)
 - [Known limitations](#known-limitations)
 - [Repository layout](#repository-layout)
 - [Development](#development)
@@ -1061,6 +1062,29 @@ Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries`
 | `NOT A COMMAND` in `PRECHECK.md` | A `<verify>` holds prose, or a command with prose after it (`pytest (exit 0)`: bash syntax error). Keep only the command and put the expected result in `<done>`, or start the line with `manual:` (or `rubric:` for a judgement) so precheck leaves it to the verifier. |
 | `TIMEOUT` in `PRECHECK.md` | The command did not end within the timeout (e.g. it starts a server). Make it finish, or run `precheck --timeout <seconds>`. |
 | Claude call fails with a usage-limit error | Plan limit reached. Wait, or use `subscription-then-api` with `GSD_HYB_ANTHROPIC_API_KEY` set. |
+
+---
+
+## Live test and performance
+
+Measured on 2026-12-17 with the v1.2 candidate: one complete run in the IDE, from an empty folder
+to a finished two-phase project (a Python tool with written content and generated images). Preset
+C, level `balanced`, plus the artist, acceptance, reviewer and `refactor=auto`.
+
+| | Phase 1 (code, writing) | Phase 2 (code, design) |
+|---|---|---|
+| Plans | 6 | 8 |
+| Verification | passed, first attempt | passed, first attempt |
+| Claude cost at list price | 1.12 USD | 0.76 USD |
+| Time, plan to closure (with your answers) | about 20 min | about 28 min |
+
+- The finished project passed 24 of 24 checks that no agent had seen.
+- `/debug` fixed a bug that the project's 78 tests did not catch, in under 2 minutes.
+- The whole session, setup included, took 64 minutes and about 6% of the weekly Gemini quota.
+- In phase 2 the chat did not receive the workflow's text and skipped acceptance and the reviewer.
+
+This is one run on one small project, so the numbers are indicative. What was exercised, the
+defects found and the planned improvements are in [docs/LIVE-TEST-v1.2.md](docs/LIVE-TEST-v1.2.md).
 
 ---
 
