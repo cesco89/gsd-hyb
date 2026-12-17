@@ -70,6 +70,12 @@ closure, escalation, the refactor gate, other languages than Python.
 
 ## Defects to fix before the release
 
+**Status: all nine fixed** after this run, on `dev/v1.2`: 1, 6, 9 and the rule part of 4 in
+`6e10d1a`; 3 in `36f87a7`; 2 in `b0adaf7`; 5, 7, 8 and the setup part of 4 in `aacaed1`. The script parts are
+covered by the parity test (`install` too, in a new scenario). The parts that depend on the chat
+following its instructions (reading the workflow, links, language, reopening the folder) need a
+check in the IDE.
+
 1. **The chat works without the workflow when Antigravity does not attach it.**
    - For `/execute 1` the message carried the workflow's text (about 19,500 characters). For
      `/resume`, `/plan 2`, `/execute 2`, `/verify` and `/debug` it carried only the command. The

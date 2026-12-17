@@ -159,6 +159,29 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   executor runs before each commit, now lists the new suppressions in the checked files and asks
   for their reasons in the SUMMARY (`## Rule Suppressions`). The list is information only: the
   exit code does not change. The `code` and `data` profiles say the same to the executor.
+- The defects of the live test ([docs/LIVE-TEST-v1.2.md](docs/LIVE-TEST-v1.2.md)):
+  - Antigravity often does not attach a command's workflow to the chat, which then worked from
+    memory and skipped steps. The always-on rule now makes the chat read
+    `.agent/workflows/<command>.md` first; `lint-artifacts` prints a `next:` line after the last
+    wave too (acceptance and reviewer when they are on, then the verifier); `precheck` and `cleanup`
+    print a `roles:` line when one of those roles is on and did not run.
+  - The refactorer was launched without its script steps, so without a gate: the `refactor:` line of
+    `sync` and `cleanup` now names the exact command to run first.
+  - `precheck` ran the `rubric:` and `manual:` lines that follow a command in a `<verify>` (a `>` in
+    one of them even created a file). From the first such line on, nothing is run: the lines are a
+    MANUAL entry for the verifier. `plan-check` warns about commands placed after them.
+  - `install` failed on Windows when another program held a file of its temporary clone: it now tries
+    again for a few seconds, then only warns. `.gsd-hyb/` ignores itself from `install` on, so a
+    `git add -A` before the first `apply` no longer commits the clone.
+  - The setup was never committed: new `apply --commit` commits only the setup files
+    (`chore: gsd-hyb setup`), and `apply` says when they are uncommitted.
+  - After a `git init` during the setup Antigravity does not see the repository: the setup asks to
+    reopen the folder, and without worktrees the plans of a wave run one at a time.
+  - The setup opened in English on a system in another language: `detect` prints `os.language:`, and
+    the skill uses it until the user writes a real word.
+  - The chat read only the first part of `SKILL.md`: a table of the steps and their commands, in
+    order, is now at the top.
+  - Files named in the chat were plain text: the always-on rule asks for clickable links.
 
 ## [1.1.0] - 2026-12-13
 

@@ -326,6 +326,8 @@ never plans; neither model clearly won on escalation, so it stays on Opus from `
 Two Claude roles can run in `/execute` after the last wave and before the verifier. Both are off
 by default (no tokens) and run through `claude-run`.
 
+When one of them is on and did not run, `precheck` and `cleanup` say so in a `roles:` line.
+
 - **Acceptance** (`acceptance=on`): writes `.gsd/phases/N/ACCEPTANCE.md` and check scripts in
   `.gsd/phases/N/checks/` from SPEC, ROADMAP and the plans. It runs in a **sandbox folder** that
   holds only those files, and Claude's file tools cannot reach outside it, so it cannot see the
@@ -457,7 +459,9 @@ language:
    `acceptEdits` cannot run commands. Read-only roles (research, planning) use `acceptEdits`.
 7. **Billing** for each provider (see [Billing and API keys](#billing-and-api-keys)).
 8. **Summary**, then your confirmation. Nothing is written before you confirm.
-9. **Apply** and a final report: the routing table, the chat model to select, and how to undo.
+9. **Apply**, a commit of the setup files only (`chore: gsd-hyb setup`), and a final report: the
+   routing table, the chat model to select, and how to undo. If the setup ran `git init`, close and
+   reopen the folder in Antigravity, or subagents cannot use worktrees.
 
 ---
 
@@ -617,6 +621,7 @@ make them with GSD's own messages. Each commit includes **only** the listed path
 
 | When | Commit |
 |------|--------|
+| `apply --commit` (the setup runs it) | `chore: gsd-hyb setup`: only `.agent/`, `.agents/`, `.gemini/`, GSD's root files and `.gitignore` |
 | After a successful `claude-run` for research | `docs(phase-N): research complete` |
 | After a successful `claude-run` for planning | `docs(phase-N): create execution plans` (also `.gsd/STATE.md` when it is not ignored) |
 | After a successful `claude-run` for verification | `docs(phase-N): verification report` |
@@ -635,8 +640,8 @@ Calls that end with `blocked`, `needs_input`, `checkpoint` or `error` commit not
 runs it before the call. It writes `.gsd/phases/N/PRECHECK.md` with:
 - every task's `<verify>` command, run from the project root in bash (Git Bash on Windows, for both
   scripts), with its exit code and the end of its output. The default timeout is 300 s per
-  command. Tasks of type `checkpoint:*` and verify lines starting with `manual:` or `rubric:`
-  are left to the verifier; a line that is not a command, or not valid bash (a command with prose
+  command. Tasks of type `checkpoint:*`, and in a `<verify>` everything from the first line that
+  starts with `manual:` or `rubric:`, are never run and left to the verifier; a line that is not a command, or not valid bash (a command with prose
   after it), shows up as NOT A COMMAND;
 - the checks of the phase's profiles (the `checks:` line of each profile) on the text files listed
   in the plans' `<files>`:
@@ -803,9 +808,9 @@ decides whether it never happens, the chat asks you first (it uses Claude quota)
 Keys: `refactor=off|manual|auto` (a config without it: off). `manual`: you run `/refactor N`, and
 at phase close `cleanup` prints a `refactor:` line when the closed phase has findings, so the chat
 asks you whether to run it. `auto`: it runs after a passing verification, before the phase closes.
-Besides the workflow blocks, `sync` and `cleanup` print a `refactor: ... refactor=auto: follow
-.agent/workflows/refactor.md ... now` line while the passing phase has findings and no
-`REFACTOR.md`, because in the quality IDE run the chat skipped the block.
+Besides the workflow blocks, `sync` and `cleanup` print a `refactor: ... refactor=auto: ... run the
+command refactor --phase N now` line while the passing phase has findings and no `REFACTOR.md`,
+because in the quality IDE run the chat skipped the block.
 If the chat skips the gate, the next `cleanup` runs it.
 
 ### Dependencies
@@ -1014,12 +1019,12 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `install [--mode fresh\|missing\|overwrite]` | Clone the newest GSD from GitHub into the project |
 | `init-config --preset A\|B\|C [--level L] [--force]` | Write `.agents/gsd-hyb/config` from a preset and a quality level (default `balanced`) |
 | `set key=value …` | Change config values (validated; nothing changes on error) |
-| `apply` | Back up, patch, verify, run GSD validators, auto-restore on failure |
+| `apply [--commit]` | Back up, patch, verify, run GSD validators, auto-restore on failure; `--commit` then commits only the setup files |
 | `verify` | Check that every patch is in place |
 | `status` | Routing table |
 | `restore [--all \| --id <backup>]` | Undo an apply |
 | `sync` | Bring `.gsd/` artifacts back from subagent worktrees |
-| `lint-artifacts --phase N` | Check that the phase's plans and reports carry a valid `profile:` (run at the end of each wave and after each `claude-run`); at the end of a wave also the formatter and the dependency guard; a last `next:` line names the next wave to run |
+| `lint-artifacts --phase N` | Check that the phase's plans and reports carry a valid `profile:` (run at the end of each wave and after each `claude-run`); at the end of a wave also the formatter and the dependency guard; a last `next:` line names the next wave to run or, after the last one, the optional roles and the verifier |
 | `precheck --phase N [--timeout S]` | Run the phase's verify commands, profile checks and `.gsd/checks/` scripts; write `PRECHECK.md` |
 | `lint [--phase N] [file...]` | The project's linter and type checker on the files (default: the files changed since the phase's base, or since HEAD); with `--phase`, only problems new since the phase started, and packages added to a manifest without a plan's `deps:`; exit 1 on problems |
 | `tools` | The code tools: configured value and what `auto` detects |
@@ -1082,6 +1087,8 @@ C, level `balanced`, plus the artist, acceptance, reviewer and `refactor=auto`.
 - `/debug` fixed a bug that the project's 78 tests did not catch, in under 2 minutes.
 - The whole session, setup included, took 64 minutes and about 6% of the weekly Gemini quota.
 - In phase 2 the chat did not receive the workflow's text and skipped acceptance and the reviewer.
+  This and the other eight defects of the run are fixed in v1.2.0 (checked by the parity test; not
+  yet repeated in a full run).
 
 This is one run on one small project, so the numbers are indicative. What was exercised, the
 defects found and the planned improvements are in [docs/LIVE-TEST-v1.2.md](docs/LIVE-TEST-v1.2.md).
