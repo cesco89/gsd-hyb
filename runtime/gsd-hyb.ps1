@@ -20,7 +20,7 @@ Run from the project root:
   gsd-hyb.ps1 install [--mode fresh|missing|overwrite]   clone GSD from GitHub into the project
   gsd-hyb.ps1 init-config --preset A|B|C [--force]       write .agents/gsd-hyb/config
   gsd-hyb.ps1 set key=value [key=value ...]               change config values (validated)
-  gsd-hyb.ps1 apply                          backup, patch GSD files from the config, verify
+  gsd-hyb.ps1 apply [--commit]               backup, patch GSD files from the config, verify; commit the setup
   gsd-hyb.ps1 verify                         check that every patch is in place
   gsd-hyb.ps1 status                         role routing table
   gsd-hyb.ps1 restore [--id <backup-id>]     undo the last (or given) apply
@@ -636,6 +636,7 @@ function Invoke-CheckAnchors {
 function Invoke-Detect {
     $o = Get-Opts $Rest
     Write-Host "project.root: $Root"
+    Write-Host "os.language: $(Get-OsLanguage) (write to the user in this language until they write a real word in another one)"
     $gsdMissing = @(".gsd", "PROJECT_RULES.md", ".agents/agents", ".agent/workflows") | Where-Object { -not (Test-Path (Join-Path $Root $_)) }
     if ($gsdMissing) { Write-Host "gsd.installed: no (missing: $($gsdMissing -join ', '))" } else { Write-Host "gsd.installed: yes" }
     $vf = Join-Path $HybDir "gsd-version"
@@ -918,6 +919,19 @@ function Invoke-Validators {
     return ,$out
 }
 
+# the files the setup writes (GSD and gsd-hyb, no project state). With --commit, commit only those;
+# without it, one line while some are uncommitted.
+$SetupPaths = @(".agent", ".agents", ".gemini", "PROJECT_RULES.md", "GSD-STYLE.md", "model_capabilities.yaml", ".gitignore")
+function Invoke-SetupCommit {
+    if (@(Get-GitLines $Root @("rev-parse", "--is-inside-work-tree")) -notcontains "true") { return }
+    if ((Get-Opts $Rest).ContainsKey("commit")) {
+        $c = Save-GsdArtifacts $SetupPaths "chore: gsd-hyb setup"; if ($c -eq "") { $c = "nothing to commit" }
+        Write-Host "setup: $c"; return
+    }
+    $n = @(Get-GitLines $Root (@("status", "--porcelain", "--") + $SetupPaths)).Count
+    if ($n -gt 0) { Write-Host "setup: not committed yet ($n path(s)): run apply --commit, which commits only the setup files" }
+}
+
 function Invoke-Apply {
     Assert-Gsd
     if (-not (Test-Path $ConfPath)) { Fail "no config: run init-config --preset C first" }
@@ -938,7 +952,7 @@ function Invoke-Apply {
     }
     if ($changed.Count -eq 0) {
         Write-Host "gsd-hyb: already applied, nothing to change (preset $(Get-C $conf 'preset'))."
-        Write-Host ""; Write-Host (Get-Table $conf); return
+        Write-Host ""; Write-Host (Get-Table $conf); Invoke-SetupCommit; return
     }
 
     $id = Get-Timestamp
@@ -967,6 +981,7 @@ function Invoke-Apply {
     foreach ($p in $changed) { Write-Host "  - $(Get-RelPath $p)" }
     Write-Host ""
     Write-Host (Get-Table $conf)
+    Invoke-SetupCommit
 }
 
 function Restore-Backup([string]$id) {

@@ -120,6 +120,9 @@ step "restore with nothing left" restore
 step "init-config B --force" init-config --preset B --force
 step "apply preset B" apply
 step "verify preset B" verify
+step "apply --commit (nothing to change, commits the setup)" apply --commit
+step "apply --commit (nothing to commit)" apply --commit
+step "apply (committed: no setup line)" apply
 
 # ---------------------------------------------------------------- scenario 2: GSD changed upstream
 echo; echo "scenario 2: missing anchor"
@@ -1219,6 +1222,11 @@ for d in "$P_PS" "$P_SH"; do (cd "$d" && git add -A && gitc commit -qm "chore: i
 if [ -z "$(git -C "$P_PS" ls-files .gsd-hyb)$(git -C "$P_SH" ls-files .gsd-hyb)" ]; then PASS=$((PASS + 1)); echo "ok    git add -A leaves .gsd-hyb out"
 else FAIL=$((FAIL + 1)); echo "FAIL  .gsd-hyb was committed"; fi
 unset GSD_HYB_UPSTREAM
+step "init-config C" init-config --preset C
+for d in "$P_PS" "$P_SH"; do printf 'x\n' > "$d/mine.txt"; (cd "$d" && git add mine.txt); done
+step "apply --commit (first apply)" apply --commit
+if [ "$(git -C "$P_PS" status --porcelain)$(git -C "$P_SH" status --porcelain)" = "A  mine.txtA  mine.txt" ]; then PASS=$((PASS + 1)); echo "ok    only the user's own staged file is left"
+else FAIL=$((FAIL + 1)); echo "FAIL  unexpected status:"; git -C "$P_PS" status --porcelain; git -C "$P_SH" status --porcelain; fi
 
 echo
 echo "passed: $PASS  failed: $FAIL"

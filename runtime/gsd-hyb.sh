@@ -20,7 +20,7 @@
 #   gsd-hyb.sh install [--mode fresh|missing|overwrite]   clone GSD from GitHub into the project
 #   gsd-hyb.sh init-config --preset A|B|C [--force]       write .agents/gsd-hyb/config
 #   gsd-hyb.sh set key=value [key=value ...]              change config values (validated)
-#   gsd-hyb.sh apply                             backup, patch GSD files from the config, verify
+#   gsd-hyb.sh apply [--commit]                  backup, patch GSD files from the config, verify; commit the setup
 #   gsd-hyb.sh verify | status
 #   gsd-hyb.sh restore [--all | --id <backup-id>]
 #   gsd-hyb.sh sync                              copy .gsd/ artifacts left only in subagent worktrees
@@ -576,6 +576,19 @@ restore_backup() {
   mv "$b" "$b.restored"
 }
 
+# setup_commit [--commit]: the files the setup writes (GSD and gsd-hyb, no project state). With
+# --commit, commit only those; without it, one line while some are uncommitted.
+SETUP_PATHS=".agent .agents .gemini PROJECT_RULES.md GSD-STYLE.md model_capabilities.yaml .gitignore"
+setup_commit() {
+  local n c
+  [ "$(git -C "$ROOT" rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || return 0
+  if [ -n "$(opt commit "$@")" ]; then
+    c="$(save_gsd_artifacts "chore: gsd-hyb setup" 0 $SETUP_PATHS)"; echo "setup: ${c:-nothing to commit}"; return 0
+  fi
+  n="$(git -C "$ROOT" status --porcelain -- $SETUP_PATHS 2>/dev/null | sed '/^$/d' | wc -l | tr -d ' ')"
+  [ "$n" -eq 0 ] || echo "setup: not committed yet ($n path(s)): run apply --commit, which commits only the setup files"
+}
+
 cmd_apply() {
   assert_gsd
   [ -f "$CONF" ] || fail "no config: run init-config --preset C first"
@@ -588,7 +601,7 @@ $(sed 's/^/  /' "$STAGE/errors")"; fi
   copy_runtime   # only once the patches are known to apply: a refused apply writes nothing
   changed="$(changed_paths)"
   if [ -z "$changed" ]; then
-    echo "gsd-hyb: already applied, nothing to change (preset $(get_c preset))."; echo; table; echo; rm -rf "$STAGE"; return
+    echo "gsd-hyb: already applied, nothing to change (preset $(get_c preset))."; echo; table; echo; rm -rf "$STAGE"; setup_commit "$@"; return
   fi
   id="$(date +%Y%m%d-%H%M%S)"; b="$STATE_DIR/backups/$id"; mkdir -p "$b"; : > "$b/created.txt"
   while IFS= read -r p; do
@@ -608,7 +621,7 @@ EOF
 $(printf '%s\n' "$probs" | sed 's/^/  /')"; fi
   echo "gsd-hyb applied (preset $(get_c preset)): $n file(s) changed, backup $id."
   printf '%s\n' "$changed" | sed 's/^/  - /'
-  echo; table; echo; rm -rf "$STAGE"
+  echo; table; echo; rm -rf "$STAGE"; setup_commit "$@"
 }
 
 cmd_verify() {
@@ -3048,6 +3061,7 @@ cmd_check_anchors() {
 cmd_detect() {
   local m="" p tool st
   echo "project.root: $ROOT"
+  echo "os.language: $(os_language) (write to the user in this language until they write a real word in another one)"
   for p in .gsd PROJECT_RULES.md .agents/agents .agent/workflows; do [ -e "$ROOT/$p" ] || m="$m $p"; done
   if [ -z "$m" ]; then echo "gsd.installed: yes"; else echo "gsd.installed: no (missing:$m)"; fi
   if [ -f "$HYB_DIR/gsd-version" ]; then echo "gsd.version: $(tr -d '\r\n' < "$HYB_DIR/gsd-version")"
@@ -3178,7 +3192,7 @@ case "$CMD" in
   install) cmd_install "$@" ;;
   init-config) cmd_init_config "$@" ;;
   set) cmd_set "$@" ;;
-  apply) cmd_apply ;;
+  apply) cmd_apply "$@" ;;
   verify) cmd_verify ;;
   status) cmd_status ;;
   restore) cmd_restore "$@" ;;

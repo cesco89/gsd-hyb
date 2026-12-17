@@ -18,12 +18,30 @@ Set up GSD hybrid orchestration in the current project. All file changes are mad
 bundled scripts, which validate the config, back up every file before writing, verify the
 result and roll back automatically on failure. Never edit GSD files by hand in this skill.
 
+## The setup in short
+
+`/gsd-hyb` without a subcommand runs these steps in order. **This file has about 400 lines and file
+viewers may cut it: read it to the last line (step 10) before step 2.** `HYB` is the script command
+from "Locating the scripts".
+
+| Step | Do | Command |
+|------|----|---------|
+| 1 | Detect, before writing anything to the user; its `os.language:` line is the language to use | `HYB detect --remote` |
+| 2 | Install GSD if missing, after asking | `HYB install` |
+| 3 | Existing config: re-apply, change or restart; 3b profiles; 3c code tools | `HYB status` |
+| 4 | Propose preset C; 4b quality level; 5 role by role only on request | none |
+| 6, 7 | Ask the permission for Claude roles that write code, then the billing | none |
+| 8 | Show the summary and wait for the user's yes | none |
+| 9 | Write the config, then the changed values, then patch and commit, **in this order** | `HYB init-config ...`, `HYB set ...`, `HYB apply --commit` |
+| 10 | Final report | none |
+
 ## Hard rules
 
 1. **Language.** Talk to the user in the language they write in. Files and config stay in English.
    Commands, numbers and option letters (`/gsd-hyb`, `C`, `1`) carry no language: then use the
-   language of the user's earlier messages, of the workspace (README, `.gsd/` docs, comments), or
-   of the OS locale, and switch as soon as the user writes a real word (e.g. "si" → Italian).
+   language of the user's earlier messages, or else the one `detect` prints as `os.language:` (so
+   run `detect` before your first sentence, and never open in English by default). Switch as soon
+   as the user writes a real word (e.g. "si" → Italian).
    Translate the tables' prose too, and GSD's English status text (banners, "next steps");
    keep model ids, commands, paths and config keys as they are.
 2. **Secrets.** Never ask the user to paste an API key in chat, never print, echo or store a key
@@ -75,7 +93,8 @@ If the user typed `/gsd-hyb <sub>`, run it directly and report, without the wiza
 
 ### 1. Detect
 
-Run `HYB detect --remote` (no cost, no model calls). It reports: GSD presence and version
+Run `HYB detect --remote` (no cost, no model calls) before you write anything to the user. It
+reports: the OS language (write in it, hard rule 1), GSD presence and version
 (`--remote` adds the upstream version), git repo, `claude` CLI version, login, auth method and
 plan, API-key **presence** for Claude and Gemini, Antigravity quota buckets (`agy usage`), and
 whether a gsd-hyb config already exists.
@@ -87,14 +106,18 @@ Show a short summary (plans, quotas remaining, GSD state, keys set/unset).
   roles to Gemini.
 - `agy.cli` missing: ask the user which Google AI plan they have instead of reading quotas.
 - `git.repo: no`: recommend `git init` plus a first commit (Antigravity subagents and the
-  worktree cleanup need git). Ask before running it.
+  worktree cleanup need git). Ask before running it. Antigravity looks for the repository only
+  when it opens the folder: after a `git init`, remember to ask for the reopening in step 10, or
+  every subagent worktree fails ("VCS type Unknown").
 
 ### 2. GSD install (only when `gsd.installed: no`)
 
 Ask whether to install GSD now from the upstream repo
 (`https://github.com/toonight/get-shit-done-for-antigravity`, always the newest version):
 
-- Nothing GSD-like in the project: `HYB install` (mode `fresh`).
+- Nothing GSD-like in the project: `HYB install` (mode `fresh`). In a git repository, commit the
+  new files: `git add -- .agent .agents .gemini .gsd adapters docs scripts PROJECT_RULES.md
+  GSD-STYLE.md model_capabilities.yaml`, then `git commit -m "chore: install GSD"`.
 - Some GSD paths already exist (partial install): offer
   1. `--mode missing` (recommended): add only the missing files, keep everything existing;
   2. `--mode overwrite`: replace GSD files with upstream. Overwritten files are saved first in
@@ -320,7 +343,8 @@ billing per provider, the recommended chat model, and what will change:
 - with `refactor=manual` or `auto`: the workflow `.agent/workflows/refactor.md` (`/refactor N`),
   `.agents/agents/gsd-hyb-refactorer.md` when the refactorer runs on Gemini, and with `auto` a
   step after a passing verification in `/execute` and `/verify`.
-Backups go to `.gsd-hyb/backups/`. Ask for confirmation.
+Backups go to `.gsd-hyb/backups/`. Say that the setup files are committed at the end (leave out
+`--commit` if the user does not want it). Ask for confirmation.
 
 ### 9. Write and apply
 
@@ -330,13 +354,18 @@ Backups go to `.gsd-hyb/backups/`. Ask for confirmation.
    from the preset (profiles, engines, models, efforts, billing, cap, permissions; e.g.
    `chat.recommended="Gemini 4 Neon (Medium)"` when roles use `inherit` with Neon).
    `set` validates everything (e.g. rejects full Gemini model ids) and changes nothing on error.
-2. `HYB apply`: backup → patch → verify → GSD validators; it restores automatically on failure.
+   Always before `apply`, which stops without a config.
+2. `HYB apply --commit`: backup → patch → verify → GSD validators; it restores automatically on
+   failure. `--commit` then commits only the setup files (`chore: gsd-hyb setup`).
    "already applied" means everything was already current.
 3. Show the routing table that apply prints.
 
 ### 10. Final report
 
 Tell the user:
+- **Reopen the folder**, first of all, when `git init` ran during this setup: File → Close Folder,
+  then open it again. Until then Antigravity does not see the repository and subagents cannot use
+  worktrees.
 - **Select the chat model** in Antigravity: the recommended one (Hydrogen Low for preset C).
   Avoid Carbon for the chat: it costs 5-7x more. The chat model only coordinates.
 - **Automatic commits:** GSD's own commit steps no longer depend on the chat. After a successful
@@ -373,6 +402,6 @@ Tell the user:
   small. If a subagent's file seems missing, run `sync`.
 - **After GSD `/update`**, run `/gsd-hyb` again and choose re-apply: `/update` drops the patches.
 - **Undo:** `/gsd-hyb restore` (last apply) or `restore --all` (original GSD files).
-- Suggest committing `.agents/gsd-hyb/`, `.agents/rules/gsd-hybrid.md` and the patched GSD
-  files so the setup is shared; `.gsd-hyb/` (backups, logs) stays ignored.
+- The setup files are committed, so the setup is shared; `.gsd-hyb/` (backups, logs) stays
+  ignored. If `apply` printed `setup: not committed yet`, offer `HYB apply --commit`.
 - Start a **new chat** so the always-on rule is loaded from the first message.
