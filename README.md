@@ -47,8 +47,9 @@ result and roll back on failure.
 - [Backups and undo](#backups-and-undo)
 - [Files it touches](#files-it-touches)
 - [Script reference](#script-reference)
+- [Config keys](#config-keys)
 - [Troubleshooting](#troubleshooting)
-- [Live test and performance](#live-test-and-performance)
+- [Tests and benchmarks](#tests-and-benchmarks)
 - [Known limitations](#known-limitations)
 - [Repository layout](#repository-layout)
 - [Development](#development)
@@ -66,7 +67,7 @@ result and roll back on failure.
 | Windows PowerShell 5.1+ **or** bash 3.2+ | The scripts | Windows uses `gsd-hyb.ps1`; macOS/Linux use `gsd-hyb.sh` |
 | `python3`, `python` or `node` | bash only: reads Claude's JSON output | PowerShell needs nothing extra |
 | `agy` CLI (optional) | Reads your Antigravity quota during setup | Without it the skill asks for your Google plan |
-| Python 3 (optional) | Code tools: detects the project's linter, tests and formatter and compares linter output (`tools/codetools.py`); dependency checks read the manifests (`tools/deptools.py`). Standard library only | Projects with `code` or `data` plans. Without it, code tools and dependency checks are skipped with a note |
+| Python 3 (optional) | Code tools: detects the project's linter, tests and formatter and compares linter output (`tools/codetools.py`); dependency checks read the manifests (`tools/deptools.py`); the code index, `/refactor` and `CONTRACTS.md` use it too. Standard library only | Projects with `code` or `data` plans, and mixed projects. Without it, those checks are skipped with a note |
 | Python with Pillow (optional) | `asset`: places generated images at their size and format | Only for projects with generated images (`pip install pillow`). The `assets` check needs Python only |
 
 Tested with GSD **1.6.0** on Windows 10 (PowerShell 5.1 and Git Bash). The two scripts produce
@@ -105,7 +106,8 @@ A config from 1.1 stays valid: the features of 1.2 stay off until their keys are
 2. Type `/gsd-hyb`.
 3. Answer the questions; the defaults are the recommended values.
 4. Open a **new chat**, so the always-on rule is loaded from the first message.
-5. Use GSD as usual: `/plan 1`, `/execute 1`, `/debug <symptom>`, …
+5. Use GSD as usual: `/new-project` for a new project, then `/plan 1`, `/execute 1`,
+   `/debug <symptom>`, …
 
 Each time a subagent starts, the chat shows one line with the model it uses, followed immediately
 by the launch:
@@ -129,6 +131,31 @@ Colours mean the same in every diagram:
 | 🟩 green | a script step: no tokens |
 | 🟨 yellow | a decision or a check |
 | 🟥 red | a stop, a rollback or an escalation |
+| dashed border | an optional step: it runs only when it is enabled or needed |
+
+The engines shown are those of preset C. Every diagram names its steps as the scripts and the chat do.
+
+### Who runs each role (preset C, level `balanced`)
+
+```mermaid
+flowchart LR
+    CH(["chat: Hydrogen Low"]) --> CL["<b>Claude</b> · claude -p<br/>research, planning, escalation<br/><i>optional:</i> acceptance, reviewer"]
+    CH --> GE["<b>Gemini</b> · subagents<br/>execution, verification, debugging<br/><i>optional:</i> artist, refactorer"]
+    CH --> SC["<b>Scripts</b> · no tokens<br/>checks, dependencies, index,<br/>reports, sync, commits"]
+
+    classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef claude fill:#ffedd5,stroke:#ea580c,stroke-width:2px,color:#7c2d12
+    classDef gemini fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
+    classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    class CH you
+    class CL claude
+    class GE gemini
+    class SC script
+```
+
+Models: Opus for research and escalation, Sonnet for planning, Gemini `flash` for the subagents.
+The level `quality` moves planning to Opus and verification to `pro`, and turns on acceptance, the
+reviewer and the automatic refactor. Every assignment can be changed with `set` or `/gsd-hyb`.
 
 ### Setup (`/gsd-hyb`)
 
@@ -151,114 +178,207 @@ flowchart LR
 ```
 
 `detect` reads the shells, GSD and the `claude` CLI login. The wizard asks, one question at a
-time: profiles (from SPEC.md), preset, quality level, the artist (design only) and billing.
-`apply` backs up every file, then inserts the marked blocks and generates the agents and the rule.
+time: profiles (from SPEC.md), code tools, preset, quality level, the artist (design only),
+permissions and billing. `apply` backs up every file, then inserts the marked blocks and generates
+the agents and the rule; the setup files get their own commit. Details:
+[What the setup asks](#what-the-setup-asks).
 
-### A phase: plan and execute
+### A phase: plan (`/plan N`)
 
 ```mermaid
 flowchart LR
-    P(["/plan N"]) --> R[researcher] --> DC[deps-check] --> PL[planner] --> PC{plan-check}
-    PC -- "errors, 1 retry" --> PL
-    PC -- ok --> X(["/execute N"]) --> W{wave}
-    W -- plan --> EX[executor]
-    W -- "agent: artist" --> AR[artist]
-    EX --> E[end of wave]
-    AR --> E
-    EX -. "needs you" .-> CP([checkpoint]) -. "your answer" .-> EX
-    E -- "plans left" --> W
+    P(["/plan N"]) --> R[researcher] --> DC{deps-check} -- ok --> IX[index] --> PL[planner] --> PC{plan-check}
+    DC -- "errors, 1 fix" --> R
+    PC -- "errors, 1 fix" --> PL
+    PC -- ok --> X(["/execute N"])
+    PC -- "still errors" --> ST[stop: you decide]
 
     classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
     classDef claude fill:#ffedd5,stroke:#ea580c,stroke-width:2px,color:#7c2d12
+    classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef check fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
+    classDef stop fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
+    classDef opt stroke-dasharray:6 4
+    class P,X you
+    class R,PL claude
+    class IX script
+    class DC,PC check
+    class ST stop
+    class R opt
+```
+
+Research runs only when GSD asks for it. `deps-check` looks up every new package on its registry;
+`index` lists the code that can be reused; `plan-check` checks the plans and, before any code
+changes, records the phase's starting point in `BASELINE.md`. None of them costs tokens. At level
+`economy` the planner gets no second try.
+
+### A phase: execute (`/execute N`)
+
+```mermaid
+flowchart LR
+    X(["/execute N"]) --> W{next wave}
+    W -- plan --> EX[executor]
+    W -- "agent: artist" --> AR[artist]
+    EX --> S[sync and commit]
+    AR --> S
+    S --> L[lint-artifacts] -- "waves left" --> W
+    L -- "last wave done" --> V([verify and close])
+    EX -. "needs you" .-> CP[checkpoint]
+    AR -. "needs you" .-> CP
+
+    classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
     classDef gemini fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
     classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
     classDef check fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
-    class P,X,CP you
-    class R,PL claude
+    classDef stop fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
+    classDef opt stroke-dasharray:6 4
+    class X,V you
     class EX,AR gemini
-    class E,DC script
-    class PC,W check
+    class S,L script
+    class W check
+    class CP stop
+    class AR opt
 ```
 
-Research runs only when GSD asks for it. `deps-check` and `plan-check` cost no tokens. Each plan of
-a wave goes to a Gemini subagent. A plan stops at a checkpoint when it needs you (a package nobody
-planned, images to approve) and continues from your answer. The end of a wave syncs `.gsd/`
-artifacts, commits and runs `lint-artifacts`, whose last line tells the chat the next step.
+Each plan of a wave goes to its own Gemini subagent: two or more plans run in parallel, each in its
+worktree. `lint-artifacts` closes the wave: it runs the project's formatter, refreshes the index,
+checks the dependencies, and its last line (`next:`) tells the chat what to run next.
+
+### A plan that stops: checkpoint
+
+```mermaid
+flowchart LR
+    EX[executor or artist] --> CF[CHECKPOINT.md: open] --> O[the wave's other plans finish]
+    O --> Y([your answer]) --> A[checkpoint --answer] --> RS[same role resumes the plan]
+    RS --> SU[SUMMARY.md: resolved] --> NW([next wave])
+
+    classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef gemini fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
+    classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    class Y,NW you
+    class EX,O,RS gemini
+    class CF,A,SU script
+```
+
+A plan stops when it needs a package nobody planned, an approval (images, for example) or something
+only you have. The file keeps the stop and your answer, so the plan also resumes in a new chat.
+Details: [Checkpoints](#checkpoints-when-an-executor-stops).
 
 ### A phase: verify and close
 
 ```mermaid
 flowchart LR
-    E([waves done]) --> A[acceptance] --> RV[reviewer] --> PR[precheck] --> V{verifier}
-    V -- passed --> RF[refactor] --> C[cleanup + handoff] --> N(["new chat: /resume"])
-    V -- gaps --> G(["/plan N --gaps"])
-    G -- "fails again" --> ES[escalation]
+    E([waves done]) --> A[acceptance] --> RV[reviewer] --> PR[precheck] --> V[verifier] --> Q{passed?}
+    Q -- yes --> RF[refactor] --> C[cleanup and handoff] --> N(["new chat: /resume"])
+    Q -- gaps --> G["planner: gap plans"] --> X(["/execute N --gaps-only"]) --> PR
+    Q -- "same gap again" --> ES[escalation] --> U([you decide])
 
     classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
     classDef claude fill:#ffedd5,stroke:#ea580c,stroke-width:2px,color:#7c2d12
     classDef gemini fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
     classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef check fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
     classDef stop fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
-    class E,N,G you
-    class A,RV claude
+    classDef opt stroke-dasharray:6 4
+    class E,N,X,U you
+    class A,RV,G claude
     class V,RF gemini
     class PR,C script
+    class Q check
     class ES stop
+    class A,RV,RF opt
 ```
 
 Acceptance and reviewer run only when enabled (level `quality`). Acceptance writes checks without
-seeing the code; `precheck` runs every `<verify>` command, the profile's checks and those checks,
-and writes `PRECHECK.md` for the verifier. With `refactor=auto` (level `quality`) a passing phase
-is cleaned up by `/refactor` before it closes; with `manual` (the other levels) `cleanup` offers it
-when the scripts found something ([Refactor](#refactor-refactor-n)). `cleanup` removes worktrees,
-commits `.gsd/phases/N` and writes `HANDOFF.md`. Escalation runs on Claude Opus; in `/debug`, 3 failed hypotheses also go
-to it.
+seeing the code; `precheck` runs every `<verify>` command, the profile's checks, the project's
+linter and tests, and those checks, and writes `PRECHECK.md` for the verifier. With `refactor=auto`
+(level `quality`) a passing phase is cleaned up before it closes; with `manual` (the other levels)
+`cleanup` offers it when the scripts found something. `cleanup` removes worktrees, commits
+`.gsd/phases/N` and writes `HANDOFF.md`. Escalation runs on Claude Opus.
+
+### Cleaning up a phase (`/refactor N`)
+
+```mermaid
+flowchart LR
+    R(["/refactor N"]) --> P[prepare: tests and findings] --> F{findings?}
+    F -- none --> K[skipped, no model call]
+    F -- yes --> RF[refactorer] --> G{gate}
+    G -- green --> M[REFACTOR.md]
+    G -- "a commit undone" --> ES[one attempt on Claude] --> G2{gate} --> M
+
+    classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef claude fill:#ffedd5,stroke:#ea580c,stroke-width:2px,color:#7c2d12
+    classDef gemini fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
+    classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef check fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
+    classDef opt stroke-dasharray:6 4
+    class R you
+    class P,K,M script
+    class RF gemini
+    class F,G,G2 check
+    class ES claude
+    class ES opt
+```
+
+The gate runs the same checks as the verification and undoes every commit that breaks one. The
+attempt on Claude depends on `refactor.escalation`. Details: [Refactor](#refactor-refactor-n).
+
+### A bug (`/debug`)
+
+```mermaid
+flowchart LR
+    D(["/debug symptom"]) --> DB[debugger] --> F{fixed?}
+    F -- yes --> C[regression test and commit]
+    F -- "3 failed attempts" --> ES[escalation] --> F2{fixed?}
+    F2 -- yes --> C
+    F2 -- no --> U([you decide])
+
+    classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef gemini fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
+    classDef check fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
+    classDef stop fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
+    class D,U you
+    class DB,C gemini
+    class F,F2 check
+    class ES stop
+```
+
+The debugger records each hypothesis in `.gsd/DEBUG.md`; the escalation role (Claude Opus) starts from
+the ones already ruled out.
 
 ### A Claude role: `claude-run`
 
 ```mermaid
 flowchart LR
-    A([claude-run]) --> B{args and profile ok?}
+    A([claude-run]) --> B{"arguments and<br/>profile ok?"}
     B -- no --> Z[error, no tokens]
-    B -- yes --> C[build prompt] --> D["claude -p"] --> E[log + commit] --> F([Return Contract])
+    B -- yes --> I["index, precheck<br/>or sandbox"] --> C[build prompt] --> D["claude -p"] --> E[log and commit]
+    E --> K["deps-check<br/>or plan-check"] --> F([Return Contract])
+    K -. "errors, 1 fix" .-> C
 
     classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
     classDef claude fill:#ffedd5,stroke:#ea580c,stroke-width:2px,color:#7c2d12
     classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
     classDef check fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12
     classDef stop fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
+    classDef opt stroke-dasharray:6 4
     class A,F you
     class D claude
-    class C,E script
-    class B check
+    class I,C,E script
+    class B,K check
     class Z stop
+    class I,K opt
 ```
 
-The prompt is `_common.md`, the role's prompt and only the profile section for that role. The log
-records model, duration and list-price cost. For the planner, `plan-check` runs next and can
-re-run it once with `--mode fix`.
+The prompt is `_common.md`, the role's prompt and only the profile section for that role. Some roles
+have script steps around the call: `index` before the planner, `precheck` before the verifier, a
+sandbox folder for acceptance; `deps-check` after the researcher and `plan-check` after the planner,
+which can each re-run their role once with `--mode fix`. The log records model, duration and
+list-price cost.
 
-### Who runs each role (preset C, level `balanced`)
-
-```mermaid
-flowchart LR
-    CH(["chat: Hydrogen Low"]) --> CL["<b>Claude</b> · claude -p<br/>research, planning, escalation,<br/>acceptance, reviewer"]
-    CH --> GE["<b>Gemini</b> · subagents<br/>execution, verification,<br/>debugging, artist"]
-    CH --> SC["<b>Scripts</b> · no tokens<br/>checks, reports, sync, commits"]
-
-    classDef you fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
-    classDef claude fill:#ffedd5,stroke:#ea580c,stroke-width:2px,color:#7c2d12
-    classDef gemini fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
-    classDef script fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
-    class CH you
-    class CL claude
-    class GE gemini
-    class SC script
-```
-
-Models: Opus for research and escalation, Sonnet for planning, Gemini `flash` for the subagents.
-The level `quality` moves planning to Opus and verification to `pro`, and turns on acceptance and
-the reviewer. Every assignment can be changed with `set` or `/gsd-hyb`.
+*Seen in the IDE:* the main path of every diagram, plus the planner's fix, gap closure and
+checkpoints. Not seen yet: the escalations, the refactor attempt on Claude, the researcher's fix and
+the setup's rollback. See [Tests and benchmarks](#tests-and-benchmarks).
 
 ---
 
@@ -272,6 +392,10 @@ the reviewer. Every assignment can be changed with `set` or `/gsd-hyb`.
 | Verification | `gsd-verifier` | Checks the phase must-haves against the code, writes `VERIFICATION.md` |
 | Debugging | `gsd-debugger` | `/debug`: hypothesis-driven fixes, 3-strike rule |
 | Escalation | `gsd-hyb-escalation` (Gemini) or `claude -p` | Blocking problems: the 3-strike rule is hit, a must-have fails again after gap closure, or an architectural issue is reported |
+| Acceptance (optional) | `claude -p` only | Writes acceptance checks from SPEC and the plans, without seeing the code |
+| Reviewer (optional) | `claude -p` only | Reviews the quality of the finished work, writes `REVIEW.md` |
+| Artist (optional) | `gsd-hyb-artist` (Gemini only) | Generates the images of a `design` project |
+| Refactorer (optional) | `gsd-hyb-refactorer` (Gemini) or `claude -p` | `/refactor`: cleans up a verified phase without changing what it does |
 
 ### Presets
 
@@ -293,7 +417,8 @@ Sonnet 5.5.
 and debugging tasks with hidden acceptance tests and planted defects. Quality was the same, and
 C used 25–45% less Gemini quota. A full plan → execute → verify cycle of a small phase used about
 0.2–0.4% of the weekly Gemini quota, plus about 0.35 USD at list price for one Opus planning call
-on the Claude subscription.
+on the Claude subscription. That comparison (2026-12-12) has no report in this repository; the later
+runs on preset C are in [Tests and benchmarks](#tests-and-benchmarks).
 
 ### Quality levels
 
@@ -312,11 +437,14 @@ level** then chooses the models and the plan check, in one step:
 | Gemini verification | `flash` | `flash` | `pro` |
 | Plan check | on, no planner retry | on, one retry | on, one retry |
 | Acceptance, reviewer | off | off | on (Sonnet; reviewer Opus, all profiles) |
+| Artist's alias, when on | `flash` | `flash` | `pro` |
 | Refactor | `manual`, no escalation | `manual`, escalation after asking | `auto`, escalation automatic |
 
 The values come from bench 2a ([docs/BENCH-2A.md](docs/BENCH-2A.md)): Sonnet planned as well as
 Opus at 50–60% of the cost; Haiku executes well but writes unusable `<verify>` commands, so it
-never plans; neither model clearly won on escalation, so it stays on Opus from `balanced` up.
+never plans; neither model clearly won on escalation, so it stays on Opus from `balanced` up. The level
+`quality` ran end to end in the IDE twice ([notes, section 2.2](docs/NEXT-v1.2.0.md)); `economy` has not
+been run in the IDE.
 
 - `init-config --preset C` uses `balanced`; `--level economy|balanced|quality|custom` picks another.
 - `set quality.level=<level>` rewrites the values of the table; engines never change.
@@ -347,6 +475,11 @@ Keys: `acceptance`, `acceptance.model`, `acceptance.effort`, `reviewer`, `review
 `reviewer.effort`. The level `quality` turns both on; the others keep them off until a bench shows
 a gain (see [docs/ROADMAP.md](docs/ROADMAP.md), phase 5).
 
+*Tests:* the acceptance checks caught 9 of 9 planted defects in code, but so did the executor's own
+tests ([bench 5](docs/BENCH-5.md)), and 6 of 6 in a text adventure ([bench 2b](docs/BENCH-2B.md)). In the
+two `quality` runs the reviewer found real crashes that the tests had missed
+([notes, section 2.2](docs/NEXT-v1.2.0.md)).
+
 ### Images: the artist
 
 With the `design` profile and `artist=on`, raster images are generated by **`gsd-hyb-artist`**, a
@@ -374,6 +507,10 @@ agent can generate images.
 Off by default (`artist=off`): raster images are then `checkpoint:human-verify` tasks, and you
 provide the files.
 
+*Tests:* 7 of 7 images consistent, none regenerated ([ROADMAP, phase 6](docs/ROADMAP.md)); 4 scene
+illustrations with their checkpoint ([bench t5](docs/BENCH-T5.md)); checkpoint file, resume and
+`ready` status ([live test](docs/LIVE-TEST-v1.2.md)).
+
 ### Gemini model aliases
 
 The `model:` field of Antigravity agent files accepts **only** `flash`, `pro` and `inherit`. A full
@@ -387,7 +524,8 @@ model id makes the agent silently unavailable. Measured in Antigravity (not docu
 
 You cannot set a separate thinking level for Gemini subagents: the alias sets it. For a specific
 model and level, use `inherit` and select that model in the chat. The measured labels are kept
-in the config (`gemini.alias.*`) and shown in announcements.
+in the config (`gemini.alias.*`) and shown in announcements. The measures come from the Antigravity
+spike ([ROADMAP, phase 1](docs/ROADMAP.md)).
 
 ### Claude models
 
@@ -424,6 +562,8 @@ keys, works as `code`.
 
 **Mixed projects.** A phase may contain plans of different profiles, e.g. a text adventure game:
 engine plans on `code`, scene plans on `writing`. The verifier applies each plan's own profile.
+The files where two profiles meet are listed in `CONTRACTS.md` (see
+[Contracts between profiles](#contracts-between-profiles)).
 
 **How agents get it.** Each GSD agent file has a fixed block that tells the agent to read its role's
 section of `.agents/gsd-hyb/profiles/<profile>.md` at run time (the executor uses its plan's
@@ -436,6 +576,12 @@ role sections (`## researcher`, `## planner`, `## executor`, `## verifier`, `## 
 `## escalation`), set its `checks:` line (see [Checks, reports and handoff](#checks-reports-and-handoff))
 and add `<name>` to `project.profiles`. `apply` refreshes the built-in files and
 keeps yours.
+
+*Tests:* Gemini subagents picked the right profile section 3 times out of 3
+([ROADMAP, phase 1](docs/ROADMAP.md)); plans for a `writing` project
+([bench 2b](docs/BENCH-2B.md)); `code`, `writing` and `design` in one project
+([bench t5](docs/BENCH-T5.md), [live test](docs/LIVE-TEST-v1.2.md)). `research` and `data` have not been
+run in the IDE.
 
 ---
 
@@ -468,16 +614,23 @@ language:
    routing table, the chat model to select, and how to undo. If the setup ran `git init`, close and
    reopen the folder in Antigravity, or subagents cannot use worktrees.
 
+*Tests:* run twice from an empty folder in the [live test](docs/LIVE-TEST-v1.2.md); its setup defects
+were fixed and checked in the second run.
+
 ---
 
 ## Day-to-day use
 
 | You type | What happens |
 |----------|--------------|
+| `/new-project` | GSD writes `SPEC.md`; gsd-hyb then proposes the project's profiles, before the roadmap. `/new-milestone` does the same for a new milestone. |
+| `/resume` | In a new chat: reads `STATE.md` and `HANDOFF.md`, and shows the next phase and the open items. |
+| `/research-phase N` | Research only, routed to the research role, then `deps-check`. |
 | `/plan N` | Research runs only if GSD's discovery level requires it (level 0 skips it). The planner runs on Claude, and the plans are **committed automatically**. With `plan_check=on`, `plan-check` then checks the plans at no token cost; on errors the planner fixes them once (if the level allows), otherwise `/plan` stops before `/execute`. |
 | `/execute N` | One executor subagent per plan, waves without pauses, then the verifier runs automatically. A failure that repeats goes to escalation. At phase close, `cleanup` runs. |
 | `/verify N` | Re-checks a phase. `/execute` already verifies, so this is only for later re-checks. |
 | `/debug <symptom>` | Always delegated to the debugger. Without a symptom, the chat asks for one first. After 3 failed attempts it goes to escalation. |
+| `/refactor N` | Cleans up a verified phase without changing what it does ([Refactor](#refactor-refactor-n)). |
 | `/map` | Codebase mapping, routed to the research role. |
 
 Tips:
@@ -487,6 +640,9 @@ Tips:
   coordinates; it never replaces the subagents' models.
 - If an announcement appears without a launch (a cheap chat model occasionally ends its turn too
   early), send any message, for example "go". The rule tells the chat to launch it immediately.
+
+*Tests:* a two-phase project and a `/debug` from start to finish, with times and costs, in the
+[live test](docs/LIVE-TEST-v1.2.md).
 
 ---
 
@@ -500,6 +656,10 @@ Tips:
 | `/gsd-hyb level` | Shows the quality level and switches it (`economy`, `balanced`, `quality`) after you confirm. |
 | `/gsd-hyb profile` | Shows the project's profiles, proposes changes from `SPEC.md`, and sets them after you confirm. |
 | `/gsd-hyb tools` | The project's linter, type checker, tests and formatter: configured and detected. |
+| `/gsd-hyb deps-check` | Checks a phase's packages, or the ones you name, on their public registries and OSV.dev. |
+| `/gsd-hyb index` | Writes the index of reusable code. |
+| `/gsd-hyb checkpoint` | Lists the plans stopped at a checkpoint and how to resume them. |
+| `/gsd-hyb refactor` | Same as `/refactor N`. |
 | `/gsd-hyb report` | Cost, quota and verification per phase, with advice you can accept one by one. |
 | `/gsd-hyb sync` | Brings `.gsd/` artifacts that subagents wrote in their worktrees into the project. |
 | `/gsd-hyb cleanup` | Dry run first, then removes the subagent worktrees that hold nothing new, commits leftover GSD phase files and writes `.gsd/HANDOFF.md`. |
@@ -520,12 +680,19 @@ levels and banners.
 | Where | Patch |
 |-------|-------|
 | `.agent/workflows/{plan,research-phase,map,execute,verify,debug}.md` | Notice under the frontmatter, plus a routing block before each delegation step |
-| `.agents/agents/gsd-*.md` | `model:` set to the chosen alias; a profile block (see [Profiles](#profiles)); a guard block in agents routed to Claude, so they refuse to run as native subagents |
+| `.agent/workflows/{plan,research-phase}.md` | `deps-check`, and in `plan.md` also `index` and `plan-check` |
+| `.agent/workflows/execute.md` | The wave close, the optional roles before the verifier, the artist, the phase close |
+| `.agent/workflows/{execute,verify}.md` | The refactor step, with `refactor=auto` |
+| `.agent/workflows/resume.md` | Reads `HANDOFF.md` and the open checkpoints |
+| `.agent/workflows/refactor.md` | The `/refactor` workflow (unless `refactor=off`) |
+| `.agents/agents/gsd-*.md` | `model:` set to the chosen alias; a profile block (see [Profiles](#profiles)); the checkpoint protocol (executor) and `precheck` (verifier); a guard block in agents routed to Claude, so they refuse to run as native subagents |
 | `.agent/workflows/{new-project,new-milestone}.md` | A step that proposes the project's profiles (after SPEC.md) or new ones for a milestone |
 | `.agents/rules/gsd-hybrid.md` | Always-on rule: routing table, launch protocol, mandatory delegation, waves, escalation criteria, cleanup |
 | `.agents/agents/gsd-hyb-escalation.md` | Gemini escalation agent (only when escalation runs on Gemini) |
+| `.agents/agents/gsd-hyb-artist.md` | Image agent (only with `artist=on`) |
+| `.agents/agents/gsd-hyb-refactorer.md` | Gemini refactorer (only when `refactor` is not `off` and it runs on Gemini) |
 | `PROJECT_RULES.md`, `.gemini/GEMINI.md` | A short section and a pointer to the rule |
-| `.gitignore` | `.gsd-hyb/` (backups, logs) |
+| `.gitignore` | `.gsd-hyb/` (backups, logs), `.gsd/HANDOFF.md`, `.gsd/CODE_INDEX.md`, the Python cache of the runtime's tools |
 
 ### Launch protocol
 
@@ -552,7 +719,11 @@ file and Return Contract as the native subagent would.
 In tests, a cheap chat model followed the delegation blocks reliably but sometimes skipped what
 came *after* a subagent returned (GSD's commit steps), or improvised command arguments. Anything
 that must not be skipped is therefore done by the scripts, not left to the chat: argument checks,
-GSD's commit steps, and the artifact sync.
+GSD's commit steps, and the artifact sync. Where the chat has to act, the scripts print the next
+step: the `next:`, `roles:`, `checkpoints:` and `refactor:` lines.
+
+*Tests:* in the [live test](docs/LIVE-TEST-v1.2.md) the chat skipped steps of one phase when
+Antigravity did not give it the workflow; after the fix it followed all of them in the second run.
 
 ---
 
@@ -616,6 +787,9 @@ Any other worktree is kept, and the reason is printed (for example
 `has changes not present in the project: src/app.py`). `cleanup --dry-run` shows what would
 happen. Only folders inside the Antigravity worktrees directory are ever removed.
 
+*Tests:* three plans in parallel worktrees, merged cleanly, and 4 worktrees removed at the end
+([bench t5](docs/BENCH-T5.md)).
+
 ---
 
 ## Automatic commits
@@ -631,10 +805,12 @@ make them with GSD's own messages. Each commit includes **only** the listed path
 | After a successful `claude-run` for planning | `docs(phase-N): create execution plans` (also `.gsd/STATE.md` when it is not ignored) |
 | After a successful `claude-run` for verification | `docs(phase-N): verification report` |
 | After a successful `claude-run` for execution (executor on Claude) | `docs(phase-N): plan summary` |
+| After a successful `claude-run` for acceptance, reviewer | `docs(phase-N): acceptance criteria`, `docs(phase-N): quality review` |
 | `cleanup` at phase close | `docs(phase-N): plans, summaries and reports`, one commit per phase with uncommitted `.gsd/phases/N/` files |
 | End of a wave, with a formatter (`code.format`) | `style(phase-N): format changed files`: only the phase's changed files that had no uncommitted changes |
 
-Code commits stay the executor's job: one `feat(phase-N): …` commit per task, as GSD requires.
+Code commits stay the executor's job: one `feat(phase-N): …` commit per task, as GSD requires. The
+refactorer makes one `refactor(phase-N): …` commit per change.
 Calls that end with `blocked`, `needs_input`, `checkpoint` or `error` commit nothing.
 
 ---
@@ -707,6 +883,9 @@ row per contract:
   contract's files but its profile is not the Owner, and when a contract has no Check or no
   Owner; a Check that is not valid bash is an error.
 
+*Tests:* the planner wrote the contracts on its own and all of them held in a game with engine,
+scenes and images ([bench t5](docs/BENCH-T5.md)) and in the [live test](docs/LIVE-TEST-v1.2.md).
+
 ### Code tools
 
 For plans with the `code` or `data` profile, gsd-hyb runs the **project's own** linter, type
@@ -756,6 +935,9 @@ commands yourself, or let the first phase do it (research picks the toolchain, t
   uncommitted changes, then commits `style(phase-N)`. With `auto` it runs only when the project
   has its own formatter config, so no style is guessed. If it fails, the files are restored.
 
+*Tests:* compared with v1.1 on one two-phase task ([bench 7b](docs/BENCH-7B.md)) and used in the
+[live test](docs/LIVE-TEST-v1.2.md). Only Python tools have run in the IDE.
+
 ### Reuse
 
 With `code.reuse=on` (the default in the presets; a config without the key leaves it off) the
@@ -778,6 +960,10 @@ planner works from what the code already has, and copied code is caught without 
   already existed is a FAIL (reuse it, or extract a shared function), a gap for the verifier.
   Repeats among the new code and functions over 60 lines that the phase added or changed are
   INFO for the reviewer.
+
+*Tests:* code of phase 1 was reused in phase 2 ([live test](docs/LIVE-TEST-v1.2.md)). Against v1.1 the
+difference could not be measured: neither version wrote duplicates on that task
+([bench 7b](docs/BENCH-7B.md)).
 
 ### Refactor (`/refactor N`)
 
@@ -817,6 +1003,10 @@ Besides the workflow blocks, `sync` and `cleanup` print a `refactor: ... refacto
 command refactor --phase N now` line while the passing phase has findings and no `REFACTOR.md`,
 because in the quality IDE run the chat skipped the block.
 If the chat skips the gate, the next `cleanup` runs it.
+
+*Tests:* green both times with the gate: 3 commits kept in a `quality` run
+([notes, section 2.2](docs/NEXT-v1.2.0.md)) and 1 in the second run of the
+[live test](docs/LIVE-TEST-v1.2.md).
 
 ### Dependencies
 
@@ -891,6 +1081,10 @@ tokens, and writes `.gsd/phases/N/DEPS-CHECK.md`:
 - During research, `deps-check --package npm:chalk@5.3.0,pypi:requests@2.32.4` checks candidates
   before they are written (also `maven:org.slf4j:slf4j-api@2.0.13`, `github:owner/repo#v1.2.0`).
 
+*Tests:* on the same task v1.1 added a runtime package without asking, v1.2 asked both times a
+package was not planned ([bench 7b](docs/BENCH-7B.md)); `deps-check` ran in both phases of the
+[live test](docs/LIVE-TEST-v1.2.md).
+
 ### Checkpoints: when an executor stops
 
 An executor stops before its plan is done at a `checkpoint:*` task, at a decision it must not take
@@ -917,12 +1111,19 @@ gsd-hyb makes the stop and the resume the same on both engines, and keeps them i
 
 In a new chat, `checkpoint --phase N` shows what is pending before `/execute N`.
 
-**Report.** `report` reads `.gsd/phases/`, `.gsd-hyb/claude-runs.log` and `.gsd-hyb/usage.log`:
+*Tests:* package approvals on the executor ([bench 7b](docs/BENCH-7B.md)); image approval, a blocked
+test and a final look at the site, all resumed ([live test](docs/LIVE-TEST-v1.2.md)).
+
+### Report and handoff
+
+**Report.** `report` reads `.gsd/phases/`, `.gsd-hyb/claude-runs.log` and `.gsd-hyb/usage.log`. The numbers of
+the [live test](docs/LIVE-TEST-v1.2.md):
 
 ```
-phase  profile          plans gaps verification 1st-pass runs     usd esc      5h    week
-1      code,writing         3    1 passed       no          1    0.34   0     2.0     0.6
-2      code                 1    0 passed       yes         1    0.41   0     5.0     1.2
+phase  profile          plans gaps verification 1st-pass runs     usd esc    g5h  gweek    c5h  cweek
+1      code,writing         6    0 passed       yes         4    1.12   0   ~8.8   ~2.8   12.0    0.0
+2      code,design          8    0 passed       yes         2    0.76   0  ~12.4   ~3.8    9.0    1.0
+total                      14    0              2/2         6    1.88   0   21.2    6.6   21.0    1.0
 ```
 
 - `gaps`: gap-closure plans;
@@ -975,6 +1176,10 @@ earlier phases. `handoff` writes it on demand.
 - `install --mode overwrite` saves the files it replaces to `.gsd-hyb/install-backup-<time>/` and
   retires older apply backups, so `restore` cannot bring back files from the old GSD version.
 
+**Removing gsd-hyb from a project:** run `/gsd-hyb restore --all`, which brings back GSD's files and
+deletes the ones gsd-hyb generated, then delete `.agents/gsd-hyb/` and `.gsd-hyb/`. The reports in
+`.gsd/phases/` stay. To remove the skill itself, delete `~/.gemini/config/skills/gsd-hyb/`.
+
 ---
 
 ## Files it touches
@@ -984,13 +1189,16 @@ earlier phases. `handoff` writes it on demand.
 | `.agents/gsd-hyb/` | Project copy of the runtime plus `config` | Yes: shares the setup with the team |
 | `.agents/rules/gsd-hybrid.md` | Always-on rule (generated) | Yes |
 | GSD workflows and agents (patched) | See [How it works](#how-it-works) | Yes |
-| `.gsd-hyb/` | Backups, sync backups, `claude-runs.log`, `usage.log`, refactor state | No (ignored) |
+| `.gsd-hyb/` | Backups, sync backups, `claude-runs.log`, `usage.log`, registry answers, refactor state | No (ignored) |
+| `.gsd/phases/N/PLAN-CHECK.md` | Plan check results | Yes, with the phase |
+| `.gsd/phases/N/ACCEPTANCE.md`, `checks/` | Acceptance criteria and their check scripts (`acceptance=on`) | Yes, with the phase |
+| `.gsd/phases/N/REVIEW.md` | The reviewer's findings (`reviewer` not `off`) | Yes, with the phase |
 | `.gsd/phases/N/PRECHECK.md` | Precheck results | Yes, with the phase (`cleanup` and `claude-run` commit it) |
 | `.gsd/phases/N/<n>-CHECKPOINT.md` | Where a stopped plan stopped, and your answer | Yes, with the phase |
 | `.gsd/phases/N/DEPS-CHECK.md` | The Dependencies table checked on the registries and OSV.dev | Yes, with the phase |
 | `.gsd/phases/N/BASELINE.md` | The phase's base commit and the linter problems before it (code tools, dependency guard) | Yes, with the phase |
 | `.gsd/phases/N/REFACTOR-INPUT.md`, `REFACTOR.md` | `/refactor`: the findings, then what was kept and undone | Yes, with the phase (`refactor` commits them) |
-| `.agent/workflows/refactor.md` | The `/refactor` workflow, with `refactor=manual|auto` (generated) | Yes |
+| `.agent/workflows/refactor.md` | The `/refactor` workflow, with `refactor` not `off` (generated) | Yes |
 | `.agents/agents/gsd-hyb-refactorer.md` | The Gemini refactorer, with `refactorer.engine=gemini` (generated) | Yes |
 | `.gsd/HANDOFF.md` | Handoff for the next chat | No (ignored; regenerated) |
 | `.gsd/CODE_INDEX.md` | The project's public definitions, for reuse | No (ignored; regenerated) |
@@ -1045,14 +1253,34 @@ Before the first `apply`, use the copy in the skill folder (`~/.gemini/config/sk
 | `cleanup [--dry-run]` | Sync, remove worktrees that hold nothing new, commit leftover phase artifacts, write the handoff |
 | `claude-run --role <role> [--phase N] [--plan P] [--mode research\|map\|standard\|gaps\|fix\|escalation] [--debug-state F]` | Run a Claude role (called by the workflows); `acceptance`, `reviewer` and `refactorer` too when enabled (`refactorer --mode escalation`: its one attempt on Claude) |
 
-Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries` (`0|1`),
-`acceptance` (`on|off`), `reviewer` (`off|all|<profiles>`), `artist` (`on|off`), `artist.model` (`flash|pro|inherit`), `acceptance.model`, `reviewer.model` (and `.effort`),
-`code.lint`, `code.typecheck`, `code.test`, `code.format` (`auto|off|<command>`), `code.reuse` (`on|off`), `deps.check` (`on|off`), `deps.auto` (`off|dev`),
-`deps.registry` (`on|off`), `deps.registry.skip` (names or patterns), `refactor` (`off|manual|auto`), `refactorer.engine`, `refactorer.model` (and `.effort` on Claude),
-`refactor.escalation` (`off|ask|auto`), `refactor.escalation.model`, `refactor.escalation.effort`, `project.profiles`, `project.profile`, `<role>.engine` (`gemini|claude`), `<role>.model`, `<role>.effort`,
-`chat.recommended`, `gemini.alias.{flash,pro,inherit}`, `claude.billing`,
-`claude.max_budget_usd`, `gemini.billing`, `claude.permission.readonly`,
-`claude.permission.code`, `report.phase_cost_usd`. Roles: `researcher planner executor verifier debugger escalation`.
+---
+
+## Config keys
+
+In `.agents/gsd-hyb/config`. Change them with `set key=value`, then `apply`. Roles: `researcher`,
+`planner`, `executor`, `verifier`, `debugger`, `escalation`.
+
+| Key | Values | What it sets |
+|-----|--------|--------------|
+| `project.profiles`, `project.profile` | profile names; `auto` | The project's profiles and the default one ([Profiles](#profiles)) |
+| `quality.level` | `economy`, `balanced`, `quality`, `custom` | Models and checks in one step ([Quality levels](#quality-levels)) |
+| `<role>.engine`, `<role>.model`, `<role>.effort` | `gemini`, `claude`; alias or model id; effort (Claude only) | Who runs the role |
+| `plan_check`, `plan_check.retries` | `on`, `off`; `0`, `1` | Plan check, and the planner's fix |
+| `acceptance`, `acceptance.model`, `acceptance.effort` | `on`, `off`; model id; effort | Acceptance role |
+| `reviewer`, `reviewer.model`, `reviewer.effort` | `off`, `all` or profiles; model id; effort | Reviewer role |
+| `artist`, `artist.model` | `on`, `off`; `flash`, `pro`, `inherit` | Image agent |
+| `code.lint`, `code.typecheck`, `code.test`, `code.format` | `auto`, `off` or a command | [Code tools](#code-tools) |
+| `code.reuse` | `on`, `off` | Code index and copied-code check ([Reuse](#reuse)) |
+| `deps.check` | `on`, `off` | Dependency checks ([Dependencies](#dependencies)) |
+| `deps.auto` | `off`, `dev` | `dev`: researched development tools need no approval |
+| `deps.registry`, `deps.registry.skip` | `on`, `off`; names or patterns | Registry lookups, and the packages never sent |
+| `refactor` | `off`, `manual`, `auto` | [Refactor](#refactor-refactor-n) |
+| `refactorer.engine`, `refactorer.model`, `refactorer.effort` | as for the roles | Who runs the refactor |
+| `refactor.escalation`, `refactor.escalation.model`, `refactor.escalation.effort` | `off`, `ask`, `auto`; model id; effort | The second attempt, on Claude |
+| `claude.billing`, `claude.max_budget_usd`, `gemini.billing` | see [Billing](#billing-and-api-keys) | Plan, API key or credits |
+| `claude.permission.readonly`, `claude.permission.code` | `acceptEdits`, `auto`, `bypassPermissions` | Permission mode of Claude's read-only and code-writing roles |
+| `chat.recommended`, `gemini.alias.{flash,pro,inherit}` | text | Labels shown in reports and announcements |
+| `report.phase_cost_usd` | a number, or empty | Warn above this Claude cost per phase |
 
 ---
 
@@ -1075,7 +1303,26 @@ Main config keys: `quality.level`, `plan_check` (`on|off`), `plan_check.retries`
 
 ---
 
-## Live test and performance
+## Tests and benchmarks
+
+Every test so far, with its report. The runs are small (often one per variant), so they show that a
+feature works and roughly what it costs, not a statistic.
+
+| Test | What it checked | Result |
+|------|-----------------|--------|
+| Antigravity spike ([ROADMAP, phase 1](docs/ROADMAP.md)) | What native subagents can do: aliases, images, profiles, worktrees | The limits this design is built on |
+| [Bench 2a](docs/BENCH-2A.md) | Claude models for planning and escalation | Sonnet plans as well as Opus at 50–60% of the cost; Haiku cannot plan |
+| [Bench 5](docs/BENCH-5.md) | Acceptance role, 9 planted defects | 9 of 9 caught; the executor's own tests also caught 9 of 9, so it stays optional |
+| Image run ([ROADMAP, phase 6](docs/ROADMAP.md)) | Artist: one character in several scenes | 7 of 7 images consistent, 0 regenerated |
+| `quality` level, two runs ([notes, section 2.2](docs/NEXT-v1.2.0.md)) | Acceptance, reviewer and refactor in the IDE | Right order, final state green; the reviewer found real crashes |
+| [Bench 7b](docs/BENCH-7B.md) | v1.2 against v1.1, same two-phase task | Both 16 of 16 hidden tests. v1.2 asked before adding packages, v1.1 did not. No measured gain in code quality, and v1.2 used more Gemini quota because of two defects, since fixed |
+| [Bench 2b](docs/BENCH-2B.md) | Planning and acceptance on a writing project | 6 of 6 planted defects caught; only the reduced scope was run |
+| [Bench t5](docs/BENCH-T5.md) | Mixed project: engine, scenes, images | 16 of 16 hidden checks, 14 of 14 must-haves, contracts respected |
+| [Live test](docs/LIVE-TEST-v1.2.md) | Everything together, from an empty folder | 24 of 24 hidden checks; 9 defects in the process, all fixed |
+| [Second run](docs/LIVE-TEST-v1.2.md#retest-after-the-fixes-2026-12-17-evening) | The nine fixes, one phase | 6 of 6 must-haves at the first attempt |
+| [Parity test](#development) | The two scripts against each other | 14 scenarios, 332 steps, no difference |
+
+### Live test and performance
 
 Measured on 2026-12-17 with the v1.2 candidate: one complete run in the IDE, from an empty folder
 to a finished two-phase project (a Python tool with written content and generated images). Preset
@@ -1119,6 +1366,9 @@ defects found and the planned improvements are in [docs/LIVE-TEST-v1.2.md](docs/
   bible; the largest set checked so far has 7 images.
 - `sync` does not copy images an artist left uncommitted in a worktree; `cleanup` keeps such a
   worktree and reports it, so nothing is lost. The artist commits each task.
+- Never seen in an IDE run so far: escalation, the researcher's fix after `deps-check`, and the level
+  `economy`. The parity test covers their script side, and bench 2a ran the escalation on Claude outside
+  the IDE.
 - Every IDE run so far used a small project on Windows, with Python as the only programming
   language. Other languages are covered only by the parity test; longer projects are not tested.
 - `gsd-hyb.sh` is tested with Git Bash on Windows; it has not been run on macOS or Linux yet.
@@ -1185,11 +1435,25 @@ bash tests/parity.sh --gsd ../path/to/gsd  # or uses a local GSD checkout
 It runs the same commands with both scripts on two copies of a project (14 scenarios, 332 steps)
 and compares exit codes, output and every project file. `install` clones a local copy of GSD
 (`GSD_HYB_UPSTREAM=<git URL>`). `detect`, and `sync` and `cleanup` with Antigravity worktrees, are
-not covered. `claude-run` is covered up to the model call: with `GSD_HYB_DRY_RUN=1` it validates its arguments and the profiles, prints
-the prompt it would send and exits. The test also fixes the clock (`GSD_HYB_NOW`), the Gemini quota
+not covered. `claude-run` is covered up to the model call: with `GSD_HYB_DRY_RUN=1` it validates its
+arguments and the profiles, prints the prompt it would send and exits. The test also fixes the clock (`GSD_HYB_NOW`), the Gemini quota
 reading (`GSD_HYB_USAGE_FILE=<saved agy usage JSON>`, or `none` to skip snapshots), the Claude
 quota reading (`GSD_HYB_CLAUDE_USAGE_FILE=<saved /usage text>`, or `none`), the OS
-language written into the rule (`GSD_HYB_LOCALE`) and git commit dates, so logs and `PRECHECK.md` match byte for byte.
+language written into the rule (`GSD_HYB_LOCALE`) and git commit dates, so logs and `PRECHECK.md` match
+byte for byte.
+
+| Scenario | Covers |
+|---|---|
+| 1, 2 | Setup, apply, restore, invalid input; a GSD version with a missing anchor |
+| 3, 5 | Profiles; quality levels and `plan-check` |
+| 4 | `precheck`, quota snapshots, `report`, `handoff` |
+| 6, 13 | Artist and assets; contracts between profiles |
+| 7, 11, 12 | Code tools; reuse; refactor |
+| 8, 9, 10 | Dependencies; checkpoints; registries (saved answers, no network) |
+| 14 | GSD installation and the setup commit |
+
+What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md) and in the improvements listed at the end of the
+[live test](docs/LIVE-TEST-v1.2.md).
 
 ---
 

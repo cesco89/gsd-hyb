@@ -1,7 +1,19 @@
-# Next release: v1.2.0 — starting context
+# v1.2.0 — starting context (completed)
 
-> **Closed on 2026-12-17 with the release of v1.2.0.** Kept as history. The live test that came after
-> section 2.5 and the list for the next version are in [LIVE-TEST-v1.2.md](LIVE-TEST-v1.2.md).
+> **Status: completed. v1.2.0 was released on 2026-12-17.** This file is kept as history: the text
+> below describes the work as it was planned, with the outcome of each item.
+>
+> | Item | Outcome |
+> |---|---|
+> | 2.1 Phase 7b, code hygiene | Done |
+> | 2.2 IDE run of the `quality` level | Done, two runs |
+> | 2.3 Hygiene bench and bench 2b | Done in a reduced scope ([BENCH-7B](BENCH-7B.md), [BENCH-2B](BENCH-2B.md)); the rest is deferred |
+> | 2.4 Phase 7, mixed projects | Done ([BENCH-T5](BENCH-T5.md)) |
+> | 2.5 Smaller items | Done; `spec-review`, palette reduction and the sync of uncommitted images were left out |
+> | Live test, added before the release | Done: nine defects found and fixed ([LIVE-TEST-v1.2](LIVE-TEST-v1.2.md)) |
+> | 2.6 Release | Done |
+>
+> The list for the next version is at the end of [LIVE-TEST-v1.2](LIVE-TEST-v1.2.md).
 
 Read this first in a new session that continues gsd-hyb after v1.1.0. It says where things are,
 what is left, and how to work. The full plan and history are in [ROADMAP.md](ROADMAP.md); the
@@ -47,13 +59,13 @@ price of Claude, 6.6% of the 5-hour Gemini bucket).
 
 ---
 
-## 2. What is left, in the suggested order
+## 2. What is left, in the suggested order — done
 
 The user's Claude plan is a **Pro subscription** with a weekly quota. Before any step marked
 "Claude-heavy", ask the user how much quota is left. List-price USD is only a proxy for comparing
 models.
 
-### 2.1 Phase 7b: code hygiene — code work (low quota)
+### 2.1 Phase 7b: code hygiene — code work (low quota) — done
 
 Full plan in [ROADMAP.md](ROADMAP.md), phase 7b. Four steps, one commit each, each with a new
 parity scenario; show the plan of each step and wait for approval before starting it:
@@ -83,7 +95,7 @@ WebSearch/WebFetch for the Claude researcher. Step C is done (2026-12-14; parity
 at phase close); its models are provisional until the hygiene bench. Phase 7b is complete; next:
 the IDE run of the `quality` level (2.2). gsd-hyb never installs or chooses tools.
 
-### 2.2 IDE run of the `quality` level (acceptance, reviewer and 7b) — Claude-heavy (medium)
+### 2.2 IDE run of the `quality` level (acceptance, reviewer and 7b) — Claude-heavy (medium) — done
 
 Never run in the IDE so far; covered only by the parity test and bench 5. Run it after 7b, so the
 same run also covers 7b: the kit needs a plan that "needs" an undeclared library (checkpoint), code
@@ -138,7 +150,7 @@ kept, no escalation. Fixes after run 2:
 
 Exit met. README Known limitations updated.
 
-### 2.3 Hygiene bench (targeted matrix) and bench 2b — Claude-heavy (large); Gemini part from the IDE only
+### 2.3 Hygiene bench (targeted matrix) and bench 2b — Claude-heavy (large); Gemini part from the IDE only — done in scope A
 
 Run the two benches in one round, sharing the harness.
 
@@ -204,7 +216,7 @@ quota: scale it down as bench 2a was (one run per variant, the variants that ans
   user, as README says; the English GSD banner; acceptance in parallel with the last wave's close;
   the "could not run commands" remark).
 
-### 2.6 Release v1.2.0
+### 2.6 Release v1.2.0 — done
 
 See section 4.
 
@@ -276,7 +288,7 @@ See section 4.
 
 ---
 
-## 4. Release v1.2.0 checklist
+## 4. Release v1.2.0 checklist — done
 
 1. All items to release are committed on `dev/v1.2`; parity test passes; `check-anchors` ok.
 2. `CHANGELOG.md`: `[Unreleased]` → `[1.2.0] - <date>`, grouped Added / Changed / Fixed, compare
