@@ -351,7 +351,9 @@ agent can generate images.
 - `ART_BIBLE.md` (style, palette, characters, prompt prefix) and `ASSETS.md` (one row per asset:
   path, size, format, status, references) at the project root are the contracts. The first image
   plan writes the art bible and the reference sheets, then stops at a checkpoint for **you to
-  approve them**; every later image uses the approved references.
+  approve them**; every later image uses the approved references. An image's status is `ready`
+  when the artist checked it and found it good, `draft` when it still fails after the retries (the
+  verifier reports it to you), and `approved` only when you said so.
 - `generate_image` always writes a 1024x1024 JPEG in Antigravity's own folder. The artist places
   it with `asset --from <file> --to <path> --size WxH [--fit cover|contain]` (Python with Pillow),
   and it may regenerate an image at most twice.

@@ -139,6 +139,9 @@ The plan for upcoming versions is in [docs/ROADMAP.md](docs/ROADMAP.md).
   prompt) writes `CONTRACTS.md` in a wave-1 plan of a mixed phase.
 
 ### Fixed
+- Images have a new status in `ASSETS.md`, `ready`: the artist checked the image and found it good.
+  `draft` now means only an image that still fails after the retries; before, good images stayed
+  `draft` too, and the verifier reported them (bench t5). `approved` stays reserved to the user.
 - `cleanup` kept a verifier's worktree after `/refactor` because its `PRECHECK.md` differed from
   the project's, which the refactor's precheck had rewritten. A worktree `.gsd/` file no longer
   counts as a loss when `sync` already saved that exact version in `.gsd-hyb/sync-backup/`, or

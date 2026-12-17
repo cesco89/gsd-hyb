@@ -14,9 +14,10 @@ specifications. Two shared files keep it consistent:
 - `DESIGN_TOKENS.json`: colours, typography, spacing, radii — the only values designs may use.
 - `ASSETS.md` (project root): a Markdown table with the columns `Id | Path | Size | Format |
   Status | Reference | Used in`. `Size` is `WIDTHxHEIGHT` in pixels, `Format` is `png`, `jpg`,
-  `webp`, `gif` or `svg`; `Status` is `planned`, `draft` or `approved`; `Reference` names the
-  approved images a new asset must match. The `assets` check of precheck verifies every row that
-  is not `planned` (file present, size, format).
+  `webp`, `gif` or `svg`; `Reference` names the approved images a new asset must match. `Status`
+  is `planned` (no file yet), `draft` (a file that still needs work or a decision), `ready` (its
+  maker checked it and found it good) or `approved` (the user said so). The `assets` check of
+  precheck verifies every row that is not `planned` (file present, size, format).
 
 **Raster images.** With `artist=on` in `.agents/gsd-hyb/config`, the native subagent
 `gsd-hyb-artist` generates them (`generate_image`). Without it, a task that needs a raster image is
@@ -40,7 +41,7 @@ approved reference images, a prompt prefix used for every generation, and a do/d
 - Images need references first: the first image plan writes `ART_BIBLE.md`, generates the
   reference sheets (each character, key style frames) and ends with a `checkpoint:human-verify`
   task where the user approves them (status `approved` in `ASSETS.md`). Later image plans depend on
-  it and list those references in each asset's `Reference` column.
+  it and list those references in each asset's `Reference` column; their images end as `ready`.
 - An image task's `<verify>` is the precheck command for assets, e.g.
   `python .agents/gsd-hyb/tools/asset.py check ASSETS.md .`, plus `rubric:` lines for the look.
 - Must-haves are checkable: sizes and formats from `ASSETS.md`, "only colours from
@@ -64,6 +65,7 @@ approved reference images, a prompt prefix used for every generation, and a do/d
 - Generated images: open each new asset next to the references its `ASSETS.md` row names and
   score consistency with `ART_BIBLE.md` (features, palette, style) from 1 to 5; under 4 fails the
   asset. An asset still `draft` after the artist's retries needs the user's decision: report it.
+  A `ready` one needs none.
 
 ## debugger
 
@@ -92,7 +94,7 @@ approved reference images, a prompt prefix used for every generation, and a do/d
 - Every prompt starts with the art bible's prompt prefix; name the distinguishing features of
   the character or object again in each prompt, even with references.
 - Pass the approved references of the asset (its `Reference` column) as `ImagePaths`; never use
-  a `draft` image as a reference.
+  an image that is not `approved` as a reference.
 - Place every image with the gsd-hyb `asset` command at the size and format of its row; keep
   text out of generated images (add text in layout files instead).
 - At most 2 regenerations per asset; record each attempt's prompt in the summary.

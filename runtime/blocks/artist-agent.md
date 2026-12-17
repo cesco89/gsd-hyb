@@ -41,8 +41,9 @@ For each asset of the plan's tasks:
    features, palette, style). If it fails, write what is wrong into the prompt and generate again:
    **at most 2 regenerations per asset**. If it still fails, keep the best one, set its status
    to `draft` and say so in the summary.
-4. Set the asset's row in `ASSETS.md` to `status: draft` (or keep `approved` only when the plan
-   says the user already approved it). Commit per task: `design(phase-N): <task>`.
+4. Otherwise set the asset's row in `ASSETS.md` to status `ready`, even if the plan says `draft`.
+   Only the user's approval makes an image `approved`: keep that status when the plan says the
+   user already gave it. Commit per task: `design(phase-N): <task>`.
 
 A task of type `checkpoint:human-verify` (e.g. approving reference sheets) stops the plan. Never
 approve references yourself. When you stop before the plan is done (a `checkpoint:*` task, or

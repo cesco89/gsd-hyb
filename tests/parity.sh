@@ -514,7 +514,7 @@ for d in "$P_PS" "$P_SH"; do
 | Id | Path | Size | Format | Status | Reference |
 |---|---|---|---|---|---|
 | sheet | `assets/hero/sheet.png` | 256x256 | png | draft | |
-| icon | assets/hero/icon.webp | 64x32 | webp | draft | sheet |
+| icon | assets/hero/icon.webp | 64x32 | webp | ready | sheet |
 | wrong | assets/hero/sheet.png | 128x128 | jpg | draft | |
 | missing | assets/hero/run.png | 256x256 | png | draft | |
 | later | assets/hero/jump.png | 256x256 | png | planned | |
