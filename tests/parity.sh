@@ -350,7 +350,13 @@ step "precheck bad args" precheck --phase
 step "precheck missing phase" precheck --phase 7
 step "precheck bad timeout" precheck --phase 1 --timeout 0
 export GSD_HYB_USAGE_FILE="$(winpath "$USAGE_JSON")"
+# Windows: taskkill writes to stderr when a child of the timed-out command has already ended. This
+# stand-in does the real work and always writes there: precheck must go on.
+mkdir -p "$WORK/shim"
+printf '@"%%SystemRoot%%\\System32\\taskkill.exe" %%*\r\n@echo ERROR: a child process had already ended 1>&2\r\n' > "$WORK/shim/taskkill.cmd"
+OLD_PATH="$PATH"; export PATH="$WORK/shim:$PATH"
 step "precheck" precheck --phase 1 --timeout 3
+export PATH="$OLD_PATH"
 step "mark" mark --phase 1 --event start
 step "mark bad event" mark --phase 1 --event Bad
 # Claude's quota as `claude -p "/usage"` prints it (no model call)

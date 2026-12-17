@@ -1035,7 +1035,9 @@ function Invoke-Status {
 # ------------------------------------------------------------------ worktrees
 
 function Get-Worktrees {
-    $out = git -C $Root worktree list --porcelain 2>$null
+    # git writes to stderr outside a repository: with "Stop" that would end the script
+    $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { $out = git -C $Root worktree list --porcelain 2>$null } finally { $ErrorActionPreference = $prev }
     if ($LASTEXITCODE -ne 0) { return @() }
     $list = @(); $cur = $null
     foreach ($line in @($out) + @("")) {
@@ -1197,7 +1199,8 @@ function Invoke-Cleanup {
         $sync = @{ copied = @(); updated = @(); conflicts = @() }
         if (-not $dry) { $sync = Sync-Worktree $wt $stamp }
         $reasons = @()
-        git -C $Root merge-base --is-ancestor $wt.head $mainHead 2>$null
+        $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+        try { git -C $Root merge-base --is-ancestor $wt.head $mainHead 2>$null } finally { $ErrorActionPreference = $prev }
         if ($LASTEXITCODE -ne 0) { $reasons += "has commits not merged into the current branch" }
         # Removing loses nothing when every file the subagent changed exists identically in the project
         # (Antigravity copies the project's uncommitted changes into each worktree).
@@ -1244,7 +1247,10 @@ function Invoke-Cleanup {
         foreach ($c in $sync.copied) { Write-Host "  recovered $c from $name" }
         foreach ($c in $sync.updated) { Write-Host "  updated $c from $name (previous in .gsd-hyb/sync-backup/$stamp/)" }
     }
-    if (-not $dry) { git -C $Root worktree prune 2>$null | Out-Null }
+    if (-not $dry) {
+        $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+        try { git -C $Root worktree prune 2>$null | Out-Null } finally { $ErrorActionPreference = $prev }
+    }
     # a refactor whose commits were never checked (the chat skipped the gate): check them now
     if (-not $dry -and (Test-Path $ConfPath) -and (Test-Path -LiteralPath $StateDir -PathType Container)) {
         $cc = Read-Conf $ConfPath
@@ -1868,7 +1874,9 @@ function Invoke-Check([string]$shell, [string]$script, [int]$timeout, [string]$p
     $so = $p.StandardOutput.ReadToEndAsync(); $se = $p.StandardError.ReadToEndAsync()
     $code = 0
     if (-not $p.WaitForExit($timeout * 1000)) {
-        if ($env:OS -eq "Windows_NT") { & taskkill /T /F /PID $p.Id 2>$null | Out-Null } else { try { $p.Kill() } catch { } }
+        # taskkill writes to stderr when a child has already ended: with "Stop" that would end the script
+        $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+        try { if ($env:OS -eq "Windows_NT") { & taskkill /T /F /PID $p.Id 2>$null | Out-Null } else { $p.Kill() } } catch { } finally { $ErrorActionPreference = $prev }
         $p.WaitForExit(5000) | Out-Null
         $code = 124
     } else { $p.WaitForExit(); $code = $p.ExitCode }
